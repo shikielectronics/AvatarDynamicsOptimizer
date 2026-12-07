@@ -1,0 +1,21 @@
+{
+  "name": "com.shiki.avatar-dynamics-optimizer",
+  "version": "1.0.0-beta.1",
+  "displayName": "Avatar Dynamics Optimizer",
+  "description": "Standalone-first avatar optimizer for Unity and VRChat with optional VRCSDK and NDMF bridges.",
+  "unity": "2022.3",
+  "author": {
+    "name": "zukki",
+    "email": "shiki.electronics.zukki@gmail.com"
+  },
+  "dependencies": {
+    "com.unity.burst": "1.8.21",
+    "com.unity.collections": "2.5.7",
+    "com.unity.mathematics": "1.3.2"
+  },
+  "vpmDependencies": {
+    "com.shiki.avatar-tools-framework": "^1.0.0-alpha.1"
+  },
+  "license": "MIT",
+  "url": "https://github.com/shikielectronics/AvatarDynamicsOptimizer/releases/download/v1.0.0-beta.1/com.shiki.avatar-dynamics-optimizer-1.0.0-beta.1.zip"
+}

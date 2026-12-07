@@ -1,0 +1,13 @@
+{
+  "name": "SHIKI.AvatarOptimization.Decimation",
+  "rootNamespace": "SHIKI.AvatarOptimization.Decimation",
+  "references": [
+    "Unity.Burst",
+    "Unity.Collections",
+    "Unity.Mathematics"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "autoReferenced": false
+}

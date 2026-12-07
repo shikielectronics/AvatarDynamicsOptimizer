@@ -1,0 +1,360 @@
+.ado-window .shiki-app-shell__content-inner {
+    align-items: stretch;
+}
+
+.ado-window .shiki-app-shell__header-right > .shiki-icon-button {
+    margin-left: 6px;
+}
+
+.ado-window .ado-language {
+    flex-direction: row;
+    align-items: center;
+    flex-shrink: 0;
+    height: 32px;
+    margin-left: 6px;
+    padding-left: 2px;
+    padding-right: 4px;
+    border-width: 1px;
+    border-color: transparent;
+    border-radius: 8px;
+    background-color: transparent;
+}
+
+.ado-window .ado-language:hover {
+    background-color: var(--shiki-color-surface-2);
+}
+
+.ado-window .ado-language .shiki-icon-button {
+    width: 28px;
+    min-width: 28px;
+    height: 30px;
+    border-width: 0;
+}
+
+.ado-window .ado-language__code {
+    min-width: 22px;
+    margin-right: 3px;
+    color: var(--shiki-color-fg-muted);
+    font-size: 10px;
+    -unity-font-style: bold;
+}
+
+.ado-window .ado-language__code:hover {
+    color: var(--shiki-color-fg);
+}
+
+.ado-page {
+    max-width: 980px;
+    flex-grow: 1;
+}
+
+.ado-page.ado-page--optimization {
+    width: 100%;
+    max-width: none;
+    /* Wide mode pins the page to the content viewport: basis 0 + grow fills it even when the
+       settings column is taller (it scrolls internally). Stacked mode releases the basis so the
+       page keeps its natural height and the outer page scroller takes over. */
+    flex-basis: 0;
+    min-height: 0;
+}
+
+.ado-page.ado-page--optimization.ado-page--stacked {
+    flex-basis: auto;
+}
+
+/* Optimisation pages own the content viewport down to the footer, so the page padding gives the
+   flex chain the full height instead of leaving an empty band under the preview card. */
+.ado-window .shiki-app-shell__content-inner.ado-content--fill {
+    padding-bottom: 0;
+    min-height: 0;
+}
+
+.ado-heading {
+    margin-bottom: 20px;
+}
+
+.ado-title {
+    margin: 0 0 4px 0;
+    font-size: 22px;
+    -unity-font-style: bold;
+    color: var(--shiki-color-fg);
+    white-space: normal;
+}
+
+.ado-description {
+    margin: 0;
+    color: var(--shiki-color-fg-muted);
+    white-space: normal;
+}
+
+.ado-surface {
+    margin-bottom: 12px;
+}
+
+.ado-surface > .shiki-card__body {
+    padding: 12px;
+}
+
+.ado-metric--over {
+    color: var(--shiki-color-danger);
+}
+
+.ado-metric--ok {
+    color: var(--shiki-color-success);
+}
+
+.ado-optimization-layout {
+    display: flex;
+    flex-direction: row;
+    align-items: stretch;
+    width: 100%;
+    flex-grow: 1;
+    flex-basis: 0;
+    min-width: 0;
+    min-height: 0;
+}
+
+.ado-page--stacked .ado-optimization-layout {
+    flex-basis: auto;
+}
+
+.ado-optimization-settings {
+    flex-grow: 0;
+    flex-shrink: 1;
+    width: 48%;
+    min-width: 280px;
+    min-height: 0;
+}
+
+.ado-optimization-settings-content {
+    width: 100%;
+    min-width: 0;
+}
+
+.ado-optimization-preview {
+    flex-grow: 1;
+    flex-shrink: 1;
+    min-width: 330px;
+    min-height: 0;
+    overflow: hidden;
+}
+
+.ado-optimization-preview-body {
+    flex-grow: 1;
+    min-height: 0;
+    flex-direction: column;
+}
+
+.ado-optimization-preview-toolbar {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    min-width: 0;
+}
+
+.ado-optimization-preview-views {
+    flex-grow: 0;
+    flex-shrink: 0;
+    flex-wrap: nowrap;
+    width: auto;
+    min-width: 0;
+}
+
+.ado-optimization-preview-views .shiki-segmented__option {
+    flex-grow: 0;
+    flex-shrink: 0;
+}
+
+.ado-optimization-preview-reset {
+    flex-shrink: 0;
+    margin-left: 6px;
+}
+
+.ado-optimization-preview-host {
+    flex-grow: 1;
+    min-height: 280px;
+    width: 100%;
+    min-width: 0;
+    overflow: hidden;
+}
+
+.ado-optimization-preview-option {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: 4px;
+    padding-bottom: 2px;
+    color: var(--shiki-color-fg-muted);
+}
+
+.ado-window.ado-window--compact .shiki-app-shell__header {
+    height: auto;
+    min-height: 48px;
+    flex-wrap: wrap;
+    padding: 4px 8px;
+}
+
+.ado-window.ado-window--compact .shiki-app-shell__header-right {
+    width: 100%;
+    margin-top: 4px;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+}
+
+.ado-window.ado-window--compact .shiki-app-shell__brand .shiki-badge,
+.ado-window.ado-window--compact .shiki-avatar-chip__meta,
+.ado-window.ado-window--compact .shiki-avatar-chip__thumb {
+    display: none;
+}
+
+.ado-window.ado-window--compact .shiki-app-shell__header-right > * {
+    margin-left: 4px;
+}
+
+.ado-window.ado-window--compact .shiki-app-shell__content-inner {
+    padding-left: 16px;
+    padding-right: 16px;
+}
+
+.ado-window.ado-window--tiny .shiki-app-shell__header {
+    height: auto;
+    min-height: 48px;
+    flex-wrap: wrap;
+    padding-top: 4px;
+    padding-bottom: 4px;
+}
+
+.ado-window.ado-window--tiny .shiki-app-shell__header-right {
+    width: 100%;
+    margin-top: 4px;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+}
+
+/* ---- Overview: summary header ---- */
+.ado-summary { margin-bottom: 20px; }
+.ado-summary > .shiki-card__body { padding: 16px 18px 12px; }
+.ado-summary__columns { flex-direction: row; flex-wrap: wrap; }
+.ado-summary__column { flex-grow: 1; flex-basis: 240px; min-width: 200px; margin-right: 16px; margin-bottom: 10px; }
+.ado-summary__caption {
+    margin: 0 0 8px 0;
+    padding: 0;
+    font-size: 11px;
+    -unity-font-style: bold;
+    color: var(--shiki-color-fg-subtle);
+}
+.ado-summary__row { flex-direction: row; align-items: center; }
+.ado-summary__dot { margin-right: 8px; }
+.ado-summary__mode { margin: 0; padding: 0; font-size: 14px; -unity-font-style: bold; white-space: normal; }
+.ado-summary__chips { flex-direction: row; flex-wrap: wrap; }
+.ado-summary__chips > .shiki-badge { margin: 0 6px 6px 0; min-height: 22px; }
+.ado-summary__footer { margin-top: 2px; }
+.ado-summary__footer > .shiki-separator { margin-bottom: 10px; }
+.ado-summary__run { margin: 0; padding: 0; font-size: 12px; color: var(--shiki-color-fg-muted); white-space: normal; }
+
+/* ---- Overview: metric tiles (4 equal columns, 2 on narrow windows) ---- */
+.ado-stats { margin-bottom: 8px; }
+.ado-stats__group { margin-bottom: 14px; }
+.ado-stats__group-header { flex-direction: row; align-items: center; margin: 0 0 6px 0; min-height: 22px; }
+.ado-stats__group-title {
+    margin: 0 10px 0 0;
+    padding: 0;
+    font-size: 12px;
+    -unity-font-style: bold;
+    color: var(--shiki-color-fg-muted);
+}
+.ado-stats__grid { flex-direction: row; flex-wrap: wrap; margin: 0 -5px; }
+.ado-stat-cell { width: 25%; padding: 5px; }
+.ado-stats--narrow .ado-stat-cell { width: 50%; }
+.ado-stat { margin: 0; flex-grow: 1; align-self: stretch; }
+.ado-stat > .shiki-card__body { padding: 14px 14px 12px; }
+.ado-stat__head { flex-direction: row; align-items: center; margin-bottom: 6px; }
+.ado-stat__icon { width: 14px; height: 14px; margin-right: 6px; color: var(--shiki-color-fg-subtle); }
+.ado-stat__label {
+    margin: 0;
+    padding: 0;
+    font-size: 11px;
+    color: var(--shiki-color-fg-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    flex-shrink: 1;
+}
+.ado-stat__value {
+    margin: 0;
+    padding: 0;
+    font-size: 26px;
+    -unity-font-style: bold;
+    color: var(--shiki-color-fg);
+    -unity-text-align: middle-left;
+    white-space: nowrap;
+}
+.ado-stat__foot {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: 6px;
+    min-height: 20px;
+}
+.ado-stat__hint { margin: 0; padding: 0; font-size: 11px; color: var(--shiki-color-fg-subtle); }
+.ado-stat__bar {
+    height: 4px;
+    min-height: 4px;
+    margin-top: 8px;
+    border-radius: 2px;
+    background-color: var(--shiki-color-border);
+    overflow: hidden;
+}
+.ado-stat__bar-fill { height: 4px; border-radius: 2px; background-color: var(--shiki-color-success); }
+.ado-stat__bar-fill--warn { background-color: var(--shiki-color-warning); }
+.ado-stat__bar-fill--over { background-color: var(--shiki-color-danger); }
+
+/* ---- Target rank budget rows ---- */
+.ado-budget { margin: 0; }
+.ado-budget-row { margin-bottom: 10px; }
+.ado-budget-row__top { flex-direction: row; align-items: center; justify-content: space-between; }
+.ado-budget-row__label { margin: 0; padding: 0; color: var(--shiki-color-fg-muted); font-size: 12px; }
+.ado-budget-row__value { margin: 0; padding: 0; font-size: 12px; -unity-font-style: bold; }
+.ado-section-title { margin: 18px 0 6px 0; padding: 0; font-size: 12px; -unity-font-style: bold; color: var(--shiki-color-fg-muted); }
+
+/* ---- Report rows ---- */
+.ado-report-row {
+    margin: 0;
+    padding: 6px 2px;
+    white-space: normal;
+    border-bottom-width: 1px;
+    border-bottom-color: var(--shiki-color-border);
+}
+
+/* ---- Safety & references list ---- */
+.ado-safety-card > .shiki-card__body { padding: 4px 6px; }
+.ado-safety-list { max-height: 440px; }
+.ado-safety-row {
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-start;
+    margin: 0;
+    padding: 7px 8px;
+    border-width: 0;
+    border-bottom-width: 1px;
+    border-bottom-color: var(--shiki-color-border);
+    border-radius: 0;
+    background-color: transparent;
+    -unity-text-align: middle-left;
+}
+.ado-safety-row:hover { background-color: var(--shiki-color-surface-2); }
+.ado-safety-row__tag { flex-shrink: 0; margin-right: 10px; min-width: 76px; }
+.ado-safety-row__text {
+    flex-grow: 1;
+    flex-shrink: 1;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    color: var(--shiki-color-fg);
+    font-size: 12px;
+    white-space: normal;
+    -unity-text-align: middle-left;
+}

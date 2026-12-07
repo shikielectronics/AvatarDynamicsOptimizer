@@ -1,0 +1,15 @@
+{
+  "name": "SHIKI.ADO.Editor",
+  "rootNamespace": "SHIKI.ADO.Editor",
+  "references": [
+    "SHIKI.ADO.Runtime",
+    "SHIKI.AvatarOptimization.Editor",
+    "SHIKI.AvatarOptimization.Decimation",
+    "SHIKI.AvatarOptimization.UI.Editor",
+    "SHIKI.UI.Editor"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "autoReferenced": false
+}

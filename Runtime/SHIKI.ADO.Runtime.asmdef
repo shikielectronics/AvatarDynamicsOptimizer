@@ -1,0 +1,6 @@
+{
+  "name": "SHIKI.ADO.Runtime",
+  "rootNamespace": "SHIKI.ADO",
+  "references": [],
+  "autoReferenced": true
+}

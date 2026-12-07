@@ -1,0 +1,25 @@
+{
+  "name": "SHIKI.ADO.Bridge.Ndmf",
+  "rootNamespace": "SHIKI.ADO.Bridge.Ndmf",
+  "references": [
+    "SHIKI.ADO.Runtime",
+    "SHIKI.ADO.Editor",
+    "SHIKI.AvatarOptimization.Editor",
+    "nadena.dev.ndmf",
+    "nadena.dev.ndmf.runtime"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "autoReferenced": false,
+  "defineConstraints": [
+    "ADO_HAS_NDMF"
+  ],
+  "versionDefines": [
+    {
+      "name": "nadena.dev.ndmf",
+      "expression": "",
+      "define": "ADO_HAS_NDMF"
+    }
+  ]
+}

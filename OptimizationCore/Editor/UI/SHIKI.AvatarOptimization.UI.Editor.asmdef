@@ -1,0 +1,13 @@
+{
+  "name": "SHIKI.AvatarOptimization.UI.Editor",
+  "rootNamespace": "SHIKI.AvatarOptimization.UI",
+  "references": [
+    "SHIKI.AvatarOptimization.Editor",
+    "SHIKI.AvatarOptimization.Decimation",
+    "SHIKI.UI.Editor"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "autoReferenced": false
+}
