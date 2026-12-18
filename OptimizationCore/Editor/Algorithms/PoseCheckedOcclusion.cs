@@ -138,76 +138,90 @@ namespace SHIKI.AvatarOptimization
                 OccludedFaceRemover.Analyze(root, options, rules, scratch, null, null, null, keep, sharedMaterials);
             int before = result.Values.Sum(v => v.Count);
             int restoredByView = 0, coverLostKept = 0, passes = 0;
+            var cachedScenes = new OcclusionScene[poseSet.States.Count];
             try
             {
-                while (passes < MaxValidationPasses)
+                try
                 {
-                    var pending = PendingFaces(result, verified);
-                    if (pending.Count == 0) break;
-                    passes++;
-                    measurement.Passes = passes;
-                    var passResult = Measure(root, options, rules, poseSet, pending, result, null,
-                        "隠れ面を全姿勢で多視点検証", passes, sharedMaterials);
-                    MergeMeasurement(measurement, passResult);
-                    int views = 0, coverage = 0;
-                    // 可視面はこの場で候補から外し、keepへ移す。復元は候補を減らすだけなので
-                    // 残った面の可視性を悪化させない。
-                    if (ApplyMeasurement(passResult, result, protectedFaces, keep, verified,
-                            diagnostics, ref views, ref coverage) == 0) break;
-                    restoredByView += views;
-                    coverLostKept += coverage;
+                    while (passes < MaxValidationPasses)
+                    {
+                        var pending = PendingFaces(result, verified);
+                        if (pending.Count == 0) break;
+                        passes++;
+                        measurement.Passes = passes;
+                        var passResult = Measure(root, options, rules, poseSet, pending, result, null,
+                            "隠れ面を全姿勢で多視点検証", passes, sharedMaterials, cachedScenes,
+                            skipAlreadyExposed: true);
+                        MergeMeasurement(measurement, passResult);
+                        int views = 0, coverage = 0;
+                        // 可視面はこの場で候補から外し、keepへ移す。復元は候補を減らすだけなので
+                        // 残った面の可視性を悪化させない。
+                        if (ApplyMeasurement(passResult, result, protectedFaces, keep, verified,
+                                diagnostics, ref views, ref coverage) == 0) break;
+                        restoredByView += views;
+                        coverLostKept += coverage;
+                    }
                 }
-            }
-            catch (OperationCanceledException)
-            {
-                poseSet.Restore();
-                EditorUtility.ClearProgressBar();
-                throw;
-            }
-            catch (Exception error)
-            {
-                // 検証自体が壊れたときは削除を全保留に変換し、変換失敗にはしない。
-                poseSet.Restore();
-                EditorUtility.ClearProgressBar();
-                report.Add(OptimizationSeverity.Warning, "COVER_POSE_VALIDATION_FAILED", root.name,
-                    "姿勢・視点検証でエラーが出たため、削除候補をすべて保持しました: " + error.Message);
-                RestoreAllCandidates(result, protectedFaces, diagnostics, "検証エラーのため候補を保持");
-                FlushPreview(preview, previewFrames);
-                return new OccludedFaceAnalysis(result, protectedFaces, diagnostics, measurement);
-            }
-            finally
-            {
-                poseSet.Restore();
-                EditorUtility.ClearProgressBar();
-            }
+                catch (OperationCanceledException)
+                {
+                    poseSet.Restore();
+                    EditorUtility.ClearProgressBar();
+                    throw;
+                }
+                catch (Exception error)
+                {
+                    // 検証自体が壊れたときは削除を全保留に変換し、変換失敗にはしない。
+                    poseSet.Restore();
+                    EditorUtility.ClearProgressBar();
+                    report.Add(OptimizationSeverity.Warning, "COVER_POSE_VALIDATION_FAILED", root.name,
+                        "姿勢・視点検証でエラーが出たため、削除候補をすべて保持しました: " + error.Message);
+                    RestoreAllCandidates(result, protectedFaces, diagnostics, "検証エラーのため候補を保持");
+                    FlushPreview(preview, previewFrames);
+                    return new OccludedFaceAnalysis(result, protectedFaces, diagnostics, measurement);
+                }
+                finally
+                {
+                    poseSet.Restore();
+                    EditorUtility.ClearProgressBar();
+                }
 
-            // 報告・プレビュー・診断は最終的な保持集合で作る。
-            result = OccludedFaceRemover.Analyze(root, options, rules, report, deferPreview, protectedFaces,
-                diagnostics, keep, sharedMaterials);
-            // 再計算で新たに候補へ戻った面(開口リングや島の判定が変わり得る)を検証し直す。
-            int extraViews = 0, extraCoverage = 0;
-            try
-            {
-                for (int refine = 0; refine < 2; refine++)
+                // 報告・プレビュー・診断は最終的な保持集合で作る。
+                result = OccludedFaceRemover.Analyze(root, options, rules, report, deferPreview, protectedFaces,
+                    diagnostics, keep, sharedMaterials);
+                // 再計算で新たに候補へ戻った面(開口リングや島の判定が変わり得る)を検証し直す。
+                int extraViews = 0, extraCoverage = 0;
+                try
                 {
-                    var unmeasured = PendingFaces(result, verified);
-                    if (unmeasured.Count == 0) break;
-                    passes++;
-                    measurement.Passes = passes;
-                    var extra = Measure(root, options, rules, poseSet, unmeasured, result, diagnostics,
-                        "隠れ面を全姿勢で多視点検証", passes, sharedMaterials);
-                    MergeMeasurement(measurement, extra);
-                    if (ApplyMeasurement(extra, result, protectedFaces, keep, verified, diagnostics,
-                            ref extraViews, ref extraCoverage) == 0) break;
-                    restoredByView += extraViews;
-                    coverLostKept += extraCoverage;
-                    extraViews = 0; extraCoverage = 0;
+                    for (int refine = 0; refine < 2; refine++)
+                    {
+                        var unmeasured = PendingFaces(result, verified);
+                        if (unmeasured.Count == 0) break;
+                        passes++;
+                        measurement.Passes = passes;
+                        var extra = Measure(root, options, rules, poseSet, unmeasured, result, diagnostics,
+                            "隠れ面を全姿勢で多視点検証", passes, sharedMaterials, cachedScenes,
+                            skipAlreadyExposed: true);
+                        MergeMeasurement(measurement, extra);
+                        if (ApplyMeasurement(extra, result, protectedFaces, keep, verified, diagnostics,
+                                ref extraViews, ref extraCoverage) == 0) break;
+                        restoredByView += extraViews;
+                        coverLostKept += extraCoverage;
+                        extraViews = 0; extraCoverage = 0;
+                    }
+                }
+                finally
+                {
+                    poseSet.Restore();
+                    EditorUtility.ClearProgressBar();
                 }
             }
             finally
             {
-                poseSet.Restore();
-                EditorUtility.ClearProgressBar();
+                for (int i = 0; i < cachedScenes.Length; i++)
+                {
+                    cachedScenes[i]?.Dispose();
+                    cachedScenes[i] = null;
+                }
             }
             // 検証していない面を1枚も残さないための最終関門。
             int unverified = DropUnverified(result, verified, protectedFaces, keep, diagnostics);
@@ -270,16 +284,46 @@ namespace SHIKI.AvatarOptimization
             Dictionary<Renderer, MeshOptimizationRule> rules, OcclusionPoseSet poseSet,
             Dictionary<Renderer, HashSet<int>> candidates, Dictionary<Renderer, HashSet<int>> removals,
             OcclusionDiagnostics diagnostics, string progressTitle, int pass = 1,
-            CoverMaterialCache sharedMaterials = null)
+            CoverMaterialCache sharedMaterials = null, OcclusionScene[] cachedScenes = null,
+            bool skipAlreadyExposed = false)
         {
             var measurement = new OcclusionVisibilityMeasurement();
             if (root == null || options == null || poseSet == null || candidates == null) return measurement;
             measurement.PoseStates = poseSet.States.Count;
+            var activeCandidates = skipAlreadyExposed ? CloneCandidateSets(candidates) : candidates;
             for (int index = 0; index < poseSet.States.Count; index++)
-                MeasurePose(root, options, rules, poseSet, candidates, removals, diagnostics,
-                    progressTitle, pass, sharedMaterials, measurement, index);
+            {
+                if (skipAlreadyExposed && CountTotalFaces(activeCandidates) == 0) break;
+                var poseResult = MeasurePose(root, options, rules, poseSet, activeCandidates, removals, diagnostics,
+                    progressTitle, pass, sharedMaterials, measurement, index,
+                    cachedScenes: cachedScenes);
+                if (skipAlreadyExposed && poseResult != null && poseResult.ViewExposed.Count > 0)
+                {
+                    foreach (var pair in poseResult.ViewExposed)
+                    {
+                        if (activeCandidates.TryGetValue(pair.Key, out var set))
+                            set.ExceptWith(pair.Value);
+                    }
+                }
+            }
             poseSet.Restore();
             return measurement;
+        }
+
+        private static Dictionary<Renderer, HashSet<int>> CloneCandidateSets(Dictionary<Renderer, HashSet<int>> source)
+        {
+            var copy = new Dictionary<Renderer, HashSet<int>>(source.Count);
+            foreach (var pair in source)
+                if (pair.Value != null && pair.Value.Count > 0)
+                    copy[pair.Key] = new HashSet<int>(pair.Value);
+            return copy;
+        }
+
+        private static int CountTotalFaces(Dictionary<Renderer, HashSet<int>> sets)
+        {
+            int total = 0;
+            foreach (var pair in sets) total += pair.Value.Count;
+            return total;
         }
 
 
@@ -289,7 +333,7 @@ namespace SHIKI.AvatarOptimization
             Dictionary<Renderer, HashSet<int>> candidates, Dictionary<Renderer, HashSet<int>> removals,
             OcclusionDiagnostics diagnostics, string progressTitle, int pass,
             CoverMaterialCache sharedMaterials, OcclusionVisibilityMeasurement measurement, int index,
-            bool showProgress = true, CancellationToken token = default)
+            bool showProgress = true, CancellationToken token = default, OcclusionScene[] cachedScenes = null)
         {
             if (token.IsCancellationRequested) throw new OperationCanceledException(token);
                 var state = poseSet.States[index];
@@ -299,13 +343,23 @@ namespace SHIKI.AvatarOptimization
                         $"{state.Name} {index + 1}/{poseSet.States.Count}{(pass > 1 ? " pass " + pass : string.Empty)}",
                         poseSet.States.Count == 0 ? 1f : (float)index / poseSet.States.Count))
                     throw new OperationCanceledException("隠れ面の姿勢検証を中止しました。");
-                poseSet.Apply(state);
                 var scratch = new OptimizationReport();
-                OcclusionScene scene = null;
+                bool ownedScene = false;
+                OcclusionScene scene = cachedScenes != null && index >= 0 && index < cachedScenes.Length
+                    ? cachedScenes[index]
+                    : null;
                 try
                 {
-                    scene = OccludedFaceRemover.CapturePose(root, options, rules, scratch, null, sharedMaterials);
-                    if (scratch.HasErrors) throw new InvalidOperationException("姿勢別の隠れ面解析に失敗しました: " + state.Name);
+                    if (scene == null)
+                    {
+                        poseSet.Apply(state);
+                        scene = OccludedFaceRemover.CapturePose(root, options, rules, scratch, null, sharedMaterials);
+                        if (scratch.HasErrors) throw new InvalidOperationException("姿勢別の隠れ面解析に失敗しました: " + state.Name);
+                        if (cachedScenes != null && index >= 0 && index < cachedScenes.Length)
+                            cachedScenes[index] = scene;
+                        else
+                            ownedScene = true;
+                    }
                     result.CandidateFaces = candidates.Values.Sum(x => x.Count);
                     if (measurement.Garments.Count == 0) measurement.Garments = scene.Garments();
                     var covered = OccludedFaceRemover.CoveredFaces(scene, candidates);
@@ -395,7 +449,7 @@ namespace SHIKI.AvatarOptimization
                         for (int fi = 0; fi < faceCount; fi++)
                             if (exposedFlags[fi]) { anyExposed = true; break; }
 
-                        if (anyExposed)
+                        if (anyExposed && diagnostics != null)
                         {
                             if (probe == null)
                             {
@@ -457,7 +511,7 @@ namespace SHIKI.AvatarOptimization
                 }
                 finally
                 {
-                    scene?.Dispose();
+                    if (ownedScene) scene?.Dispose();
                 }
             return result;
         }

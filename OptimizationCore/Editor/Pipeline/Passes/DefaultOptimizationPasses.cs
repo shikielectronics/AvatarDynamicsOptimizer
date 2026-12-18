@@ -26,7 +26,8 @@ namespace SHIKI.AvatarOptimization.Pipeline.Passes
                 new PhysBoneOptimizePass(),
                 new TextureResizePass()
             };
-            // Phase 4 passes are opt-in so the legacy pass list and behaviour are unchanged.
+            // Phase 4+ passes are opt-in so the legacy pass list and behaviour are unchanged.
+            if (config != null && config.optimizeAnimators) passes.Add(new AnimatorOptimizePass());
             if (config != null && config.optimizeMaterials) passes.Add(new MaterialOptimizePass());
             if (config != null && config.optimizeTextures) passes.Add(new TextureOptimizePass());
             return passes.ToArray();
@@ -53,6 +54,24 @@ namespace SHIKI.AvatarOptimization.Pipeline.Passes
             }
             foreach (var go in toDestroy)
                 if (go) UnityEngine.Object.DestroyImmediate(go);
+
+            // Also remove disabled Renderers on active GameObjects when not animation-protected
+            // so their bones can be reclaimed by OrphanArmaturePrunerPass.
+            foreach (var r in root.GetComponentsInChildren<Renderer>(true))
+            {
+                if (!r || r.enabled) continue;
+                if (context.ReferenceGraph.IsProtected(r, ProtectionScope.RendererEnabled) ||
+                    context.ReferenceGraph.IsProtected(r.gameObject, ProtectionScope.GameObjectActive))
+                    continue;
+                var go = r.gameObject;
+                bool wasMeshRenderer = r is MeshRenderer;
+                UnityEngine.Object.DestroyImmediate(r);
+                if (wasMeshRenderer && go && !go.GetComponent<MeshRenderer>())
+                {
+                    var mf = go.GetComponent<MeshFilter>();
+                    if (mf) UnityEngine.Object.DestroyImmediate(mf);
+                }
+            }
         }
     }
 
@@ -194,7 +213,7 @@ namespace SHIKI.AvatarOptimization.Pipeline.Passes
 
     internal sealed class MeshDecimationPass : IStagedOptimizationPass
     {
-        private const int MaxBudgetRounds = 3;
+        private const int MaxBudgetRounds = 6;
         private const int MaxReportedShortfallRows = 5;
 
         private sealed class BudgetRow
@@ -208,9 +227,11 @@ namespace SHIKI.AvatarOptimization.Pipeline.Passes
             internal int minimum;
             internal bool adjustable;
             internal bool[] vertexLocks;
+            internal float[] vertexImportance;
             internal Mesh accepted;
             internal int achieved;
             internal int lastAttemptedTarget = -1;
+            internal bool exhausted;
             internal string lastRejectReason;
         }
 
@@ -279,8 +300,13 @@ namespace SHIKI.AvatarOptimization.Pipeline.Passes
                     continue;
                 }
 
-                bool[] locks = ReductionRegionProtection.BuildVertexLocks(context.WorkingRoot, r, mesh);
-                var opts = CreateDecimationOptions(context.Config, locks);
+                bool[] locks = context.Config.decimateUseSoftFaceProtection
+                    ? null
+                    : ReductionRegionProtection.BuildVertexLocks(context.WorkingRoot, r, mesh);
+                float[] importance = context.Config.decimateUseSoftFaceProtection
+                    ? ReductionRegionProtection.BuildVertexImportance(context.WorkingRoot, r, mesh)
+                    : null;
+                var opts = CreateDecimationOptions(context.Config, locks, importance);
                 batch.Requests.Add(new DecimationBatchRequest(mesh, r as SkinnedMeshRenderer, targetTris, opts));
                 batch.Targets.Add(r);
             }
@@ -538,10 +564,13 @@ namespace SHIKI.AvatarOptimization.Pipeline.Passes
             }
 
             var externallyFixed = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var renderer in renderers)
+            if (!config.decimateUseSoftFaceProtection)
             {
-                if (context.ReferenceGraph.IsProtected(renderer, ProtectionScope.MeshGeometry))
-                    externallyFixed.Add(HierarchyId.Of(root.transform, renderer.transform));
+                foreach (var renderer in renderers)
+                {
+                    if (context.ReferenceGraph.IsProtected(renderer, ProtectionScope.MeshGeometry))
+                        externallyFixed.Add(HierarchyId.Of(root.transform, renderer.transform));
+                }
             }
 
             var plan = DecimateTargetPlanner.Calculate(root, config, true, externallyFixed, true);
@@ -562,7 +591,12 @@ namespace SHIKI.AvatarOptimization.Pipeline.Passes
                     continue;
                 }
 
-                bool[] locks = ReductionRegionProtection.BuildVertexLocks(root, renderer, mesh);
+                bool[] locks = config.decimateUseSoftFaceProtection
+                    ? null
+                    : ReductionRegionProtection.BuildVertexLocks(root, renderer, mesh);
+                float[] importance = config.decimateUseSoftFaceProtection
+                    ? ReductionRegionProtection.BuildVertexImportance(root, renderer, mesh)
+                    : null;
                 int minimum = (int)Math.Min(sourceCount, ReductionRegionProtection.MinimumTriangleCount(mesh, locks));
                 int target = Math.Max(1, Math.Max(minimum, Math.Min(sourceCount, planTarget)));
                 if (target >= sourceCount) continue;
@@ -578,6 +612,7 @@ namespace SHIKI.AvatarOptimization.Pipeline.Passes
                     minimum = minimum,
                     adjustable = plan.adjustable.Contains(id),
                     vertexLocks = locks,
+                    vertexImportance = importance,
                     achieved = sourceCount
                 });
             }
@@ -596,7 +631,7 @@ namespace SHIKI.AvatarOptimization.Pipeline.Passes
             int rounds = 0;
             var options = new Dictionary<string, DecimationOptions>(StringComparer.Ordinal);
             foreach (var row in rows)
-                options[row.id] = CreateDecimationOptions(config, row.vertexLocks);
+                options[row.id] = CreateDecimationOptions(config, row.vertexLocks, row.vertexImportance);
 
             try
             {
@@ -618,7 +653,7 @@ namespace SHIKI.AvatarOptimization.Pipeline.Passes
 
                     var results = DecimationEngine.DecimateBatch(requests, context.CancellationToken);
                     var crackReports = new MeshCrackReport[requestRows.Count];
-                    if (config.decimatePreserveSeams)
+                    if (config.decimatePreserveSeams && !config.decimateSkipCoarseBoundaryDriftReject)
                     {
                         var crackReqs = new List<OptimizationQualityGate.CrackInspectionRequest>(requestRows.Count);
                         var crackIdx = new List<int>(requestRows.Count);
@@ -668,14 +703,17 @@ namespace SHIKI.AvatarOptimization.Pipeline.Passes
             }
         }
 
-        private static DecimationOptions CreateDecimationOptions(OptimizationConfig config, bool[] locks)
+        private static DecimationOptions CreateDecimationOptions(OptimizationConfig config, bool[] locks,
+            float[] importance = null)
         {
             var options = new DecimationOptions
             {
                 EnableSmartLink = true,
                 SeamSafeCollapse = config.decimatePreserveSeams,
                 VertexLocks = locks,
-                QualityMode = config.decimationQualityMode
+                VertexImportanceWeights = importance,
+                QualityMode = config.decimationQualityMode,
+                AllowAdaptiveRelaxation = config.decimateAllowAdaptiveRelaxation
             };
             if (!config.decimatePreserveSeams)
             {
@@ -688,41 +726,48 @@ namespace SHIKI.AvatarOptimization.Pipeline.Passes
         private static void AcceptBudgetCandidate(OptimizationContext context, BudgetRow row,
             DecimationResult result, int target, MeshCrackReport precomputedCrack = null)
         {
-            if (result == null || !result.Mesh) return;
+            if (result == null || !result.Mesh) { row.exhausted = true; return; }
             Mesh candidate = result.Mesh;
-            if (candidate == row.source) return;
+            if (candidate == row.source) { row.exhausted = true; return; }
             bool accepted = false;
             try
             {
                 if (!OptimizationQualityGate.ValidateMesh(candidate, out string reason))
                 {
                     row.lastRejectReason = "quality gate: " + reason;
+                    row.exhausted = true;
                     context.Report.Add(OptimizationSeverity.Warning, "DECIMATE_GATE_REJECTED", row.renderer.name, reason);
                     return;
                 }
-                if (context.Config.decimatePreserveSeams)
+                if (context.Config.decimatePreserveSeams && !context.Config.decimateSkipCoarseBoundaryDriftReject)
                 {
                     var crack = precomputedCrack ?? OptimizationQualityGate.InspectCracks(row.source, candidate,
                         row.renderer as SkinnedMeshRenderer, 1e-4f, 4, stopOnFirstFailure: true);
                     if (!crack.Passed)
                     {
                         row.lastRejectReason = $"seam crack ({crack.PoseName}): {crack.Cause}";
+                        row.exhausted = true;
                         context.Report.Add(OptimizationSeverity.Warning, "DECIMATE_CRACK_REJECTED",
                             row.renderer.name, $"[{crack.MeshName} / {crack.PoseName}] {crack.Cause}");
                         return;
                     }
                 }
                 if (context.Config.preserveBlendShapesDuringOptimization && row.source.blendShapeCount > 0 &&
-                    !BlendShapePreservation.Maintained(row.source, candidate, target, out string blendShapeReason))
+                    !BlendShapePreservation.Maintained(row.source, candidate, target, out string blendShapeReason,
+                        context.Config.decimateRelaxBlendShapeThreshold))
                 {
                     row.lastRejectReason = "blend shapes: " + blendShapeReason;
+                    row.exhausted = true;
                     context.Report.Add(OptimizationSeverity.Warning, "BLENDSHAPE_PRESERVED", row.renderer.name, blendShapeReason);
                     return;
                 }
 
                 int achieved = CoreMeshUtility.CountTriangles(candidate);
                 if (achieved <= 0 || achieved >= row.achieved)
+                {
+                    row.exhausted = true;
                     return;
+                }
 
                 if (row.accepted && row.accepted != row.source)
                     UnityEngine.Object.DestroyImmediate(row.accepted);
@@ -735,6 +780,9 @@ namespace SHIKI.AvatarOptimization.Pipeline.Passes
 
                 if (achieved > target)
                 {
+                    // Engine reached its safe collapse floor for this mesh; do not waste further
+                    // rounds or headroom retrying it — reallocate remaining budget to other meshes.
+                    row.exhausted = true;
                     context.Report.Add(OptimizationSeverity.Warning, "DECIMATE_TARGET_LIMIT", row.renderer.name,
                         "The engine reached " + achieved + " triangles for a planned target of " + target +
                         "; the remaining budget is reallocated to reachable renderers when possible.");
@@ -749,7 +797,7 @@ namespace SHIKI.AvatarOptimization.Pipeline.Passes
         private static bool RetargetBudgetRows(List<BudgetRow> rows, long deficit)
         {
             if (deficit <= 0) return false;
-            var pool = rows.Where(row => row.adjustable && row.achieved > row.minimum)
+            var pool = rows.Where(row => row.adjustable && !row.exhausted && row.achieved > row.minimum)
                 .OrderByDescending(row => row.achieved - row.minimum)
                 .ThenBy(row => row.id, StringComparer.Ordinal)
                 .ToList();
@@ -1021,31 +1069,123 @@ namespace SHIKI.AvatarOptimization.Pipeline.Passes
 
         public void Execute(OptimizationContext context)
         {
-            var referenced = new HashSet<Transform>();
-            foreach (var skin in context.WorkingRoot.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+            var root = context.WorkingRoot;
+            var protectedTransforms = new HashSet<Transform> { root.transform };
+            Action<Transform> protectWithAncestors = t =>
             {
-                if (!skin) continue;
-                if (skin.rootBone) referenced.Add(skin.rootBone);
+                while (t && (t == root.transform || t.IsChildOf(root.transform)))
+                {
+                    if (!protectedTransforms.Add(t)) break;
+                    if (t == root.transform) break;
+                    t = t.parent;
+                }
+            };
+
+            // Only active, visible SkinnedMeshRenderers with a valid mesh protect their bones.
+            // Hidden, disabled, or meshless renderers do NOT keep unused outfit/mesh bones alive.
+            foreach (var skin in root.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+            {
+                if (!skin || !skin.enabled || !skin.gameObject.activeInHierarchy || !skin.sharedMesh)
+                    continue;
+                protectWithAncestors(skin.transform);
+                protectWithAncestors(skin.rootBone);
                 if (skin.bones != null)
-                    foreach (var b in skin.bones)
-                        if (b) referenced.Add(b);
+                {
+                    for (int i = 0; i < skin.bones.Length; i++)
+                        if (skin.bones[i]) protectWithAncestors(skin.bones[i]);
+                }
             }
 
+            // Always preserve Humanoid rig bones and their ancestors.
+            foreach (var animator in root.GetComponentsInChildren<Animator>(true))
+            {
+                if (!animator || !animator.isHuman) continue;
+                for (int i = 0; i < (int)HumanBodyBones.LastBone; i++)
+                {
+                    try
+                    {
+                        var bone = animator.GetBoneTransform((HumanBodyBones)i);
+                        if (bone) protectWithAncestors(bone);
+                    }
+                    catch { }
+                }
+            }
+
+            // Protect transforms referenced by non-mesh, non-physics protection sources (e.g. Animator,
+            // VRCAvatarDescriptor.EyeLook, VRCContact, Constraints). Stale SkinnedMeshRenderer:* and
+            // discardable physics entries from before HiddenObjectPrune are ignored here because
+            // active visible SkinnedMeshRenderers are already scanned live above.
+            if (context.Config.conservativeReferenceProtection && context.ReferenceGraph != null)
+            {
+                foreach (var entry in context.ReferenceGraph.AllProtections)
+                {
+                    if (entry == null || entry.Scope != ProtectionScope.BoneTransform) continue;
+                    var targetTransform = entry.Target as Transform;
+                    if (!targetTransform) continue;
+                    string src = entry.Source ?? "";
+                    if (src.StartsWith("SkinnedMeshRenderer:", StringComparison.Ordinal)) continue;
+                    if (src == "VRCPhysBone" || src == "VRCPhysBoneCollider" ||
+                        src == "DynamicBone" || src == "DynamicBoneCollider") continue;
+                    protectWithAncestors(targetTransform);
+                }
+            }
+
+            // Protect transforms carrying non-discardable active components (e.g. active MeshRenderers,
+            // Constraints, Contacts, Animators, Cameras). Discardable physics components (PhysBone/
+            // DynamicBone) attached solely to dead bones of hidden/deleted meshes are pruned with them.
+            foreach (var t in root.GetComponentsInChildren<Transform>(true))
+            {
+                if (!t || t == root.transform) continue;
+                var comps = t.GetComponents<Component>();
+                for (int i = 0; i < comps.Length; i++)
+                {
+                    var c = comps[i];
+                    if (!c || c is Transform) continue;
+                    if (IsDiscardablePhysicsComponent(c)) continue;
+                    if (c is Renderer r && (!r.enabled || !r.gameObject.activeInHierarchy)) continue;
+                    if (c is MeshFilter)
+                    {
+                        var mr = t.GetComponent<MeshRenderer>();
+                        if (!mr || !mr.enabled || !mr.gameObject.activeInHierarchy) continue;
+                    }
+                    protectWithAncestors(t);
+                    break;
+                }
+            }
+
+            int prunedBones = 0;
             bool changed;
             do
             {
                 changed = false;
-                foreach (var t in context.WorkingRoot.GetComponentsInChildren<Transform>(true))
+                foreach (var t in root.GetComponentsInChildren<Transform>(true))
                 {
-                    if (!t || t == context.WorkingRoot.transform) continue;
+                    if (!t || t == root.transform) continue;
                     if (t.childCount > 0) continue;
-                    if (t.GetComponents<Component>().Length > 1) continue;
-                    if (referenced.Contains(t)) continue;
-                    if (context.ReferenceGraph.IsProtected(t, ProtectionScope.BoneTransform)) continue;
+                    if (protectedTransforms.Contains(t)) continue;
                     UnityEngine.Object.DestroyImmediate(t.gameObject);
+                    prunedBones++;
                     changed = true;
                 }
             } while (changed);
+
+            if (prunedBones > 0)
+            {
+                context.Report.Add(OptimizationSeverity.Info, "ORPHAN_BONES_PRUNED", root.name,
+                    $"非表示・削除済みメッシュの未使用ボーン {prunedBones} 件を削除しました。");
+            }
+        }
+
+        private static bool IsDiscardablePhysicsComponent(Component component)
+        {
+            if (!component) return false;
+            string name = component.GetType().Name;
+            return name == "VRCPhysBone" ||
+                   name == "VRCPhysBoneCollider" ||
+                   name == "DynamicBone" ||
+                   name == "DynamicBoneCollider" ||
+                   name == "DynamicBoneColliderBase" ||
+                   name == "DynamicBonePlaneCollider";
         }
     }
 

@@ -8,6 +8,7 @@ using SHIKI.ADO;
 using SHIKI.AvatarOptimization;
 using SHIKI.AvatarOptimization.Decimation;
 using SHIKI.AvatarOptimization.Pipeline;
+using SHIKI.AvatarOptimization.Pipeline.Passes;
 using SHIKI.AvatarOptimization.Safety;
 using SHIKI.AvatarOptimization.UI;
 using UnityEditor;
@@ -42,6 +43,7 @@ namespace SHIKI.ADO.Editor
             internal int Included;
             internal bool Absolute;
             internal bool PreserveBlendShapes;
+            internal bool RelaxBlendShapes;
         }
 
         private readonly GameObject avatar;
@@ -113,9 +115,15 @@ namespace SHIKI.ADO.Editor
         private bool CanPreview()
         {
             if (disposed || !avatar || profile == null) return false;
+            bool appearance = profile.appearanceAwareReduction && !profile.decimatePolygons;
             return profile.reducePolygons &&
-                   (profile.decimateAutoAdjust || profile.decimateRatio < 0.999f);
+                   (appearance || profile.decimateAutoAdjust || profile.decimatePerformancePriority ||
+                    profile.decimateRatio < 0.999f || HasPerMeshTarget(profile));
         }
+
+        private static bool HasPerMeshTarget(AdoProfileData data) =>
+            data?.meshRules != null && data.meshRules.Any(rule => rule != null &&
+                (rule.useTargetTriangles || rule.useCustomDecimateRatio));
 
         private string CurrentKey()
         {
@@ -123,12 +131,27 @@ namespace SHIKI.ADO.Editor
             var builder = new StringBuilder();
             builder.Append(avatar.GetInstanceID()).Append('|')
                 .Append(profile.reducePolygons ? 1 : 0).Append('|')
+                .Append(profile.decimatePolygons ? 1 : 0).Append('|')
+                .Append(profile.appearanceAwareReduction ? 1 : 0).Append('|')
                 .Append(profile.decimateAutoAdjust ? 1 : 0).Append('|')
+                .Append(profile.decimatePerformancePriority ? 1 : 0).Append('|')
                 .Append(profile.decimateRatio.ToString("R", CultureInfo.InvariantCulture)).Append('|')
                 .Append(profile.decimateTargetTriangles).Append('|')
+                .Append(profile.targetTriangles).Append('|')
                 .Append(profile.decimatePreserveSeams ? 1 : 0).Append('|')
                 .Append(profile.decimationQualityMode).Append('|')
                 .Append(profile.conservativeReferenceProtection ? 1 : 0);
+            if (profile.meshRules != null)
+            {
+                foreach (var rule in profile.meshRules)
+                {
+                    if (rule == null) continue;
+                    builder.Append('|').Append(rule.rendererId)
+                        .Append(':').Append(rule.useTargetTriangles ? rule.targetTriangles : 0)
+                        .Append(':').Append(rule.useCustomDecimateRatio
+                            ? rule.decimateRatio.ToString("R", CultureInfo.InvariantCulture) : "-");
+                }
+            }
             return builder.ToString();
         }
 
@@ -193,7 +216,8 @@ namespace SHIKI.ADO.Editor
             var plan = new Plan
             {
                 Absolute = config.decimateAutoAdjust,
-                PreserveBlendShapes = config.preserveBlendShapesDuringOptimization
+                PreserveBlendShapes = config.preserveBlendShapesDuringOptimization,
+                RelaxBlendShapes = config.decimateRelaxBlendShapeThreshold
             };
             var visible = root.GetComponentsInChildren<Renderer>(true)
                 .Where(renderer => renderer && renderer.enabled && renderer.gameObject.activeInHierarchy)
@@ -204,14 +228,49 @@ namespace SHIKI.ADO.Editor
                 if (mesh) plan.TotalBefore += CoreMeshUtility.CountTriangles(mesh);
             }
 
-            if (!config.reducePolygons || !config.decimatePolygons) return plan;
-            if (!config.decimateAutoAdjust && config.decimateRatio >= 0.999f) return plan;
+            if (!config.reducePolygons) return plan;
+            if (MeshDecimationRules.IsAppearanceMode(config))
+            {
+                BuildAppearanceTargetPlan(root, config, plan);
+                plan.Included = plan.Items.Count;
+                return plan;
+            }
+            if (!config.decimatePolygons) return plan;
+            if (!config.decimateAutoAdjust && !MeshDecimationRules.HasPerMeshRatioSettings(config) &&
+                config.decimateRatio >= 0.999f) return plan;
 
             var graph = AvatarReferenceGraph.Build(root, config.conservativeReferenceProtection);
             if (config.decimateAutoAdjust) BuildAbsolutePlan(root, config, graph, visible, plan);
             else BuildRatioPlan(root, config, graph, plan);
             plan.Included = plan.Items.Count;
             return plan;
+        }
+
+        // Mirrors MeshDecimationRules.BuildAppearancePlan: an explicit per-mesh target overrides
+        // that mesh's share while the remaining meshes still share the overall budget.
+        private static void BuildAppearanceTargetPlan(GameObject root, OptimizationConfig config, Plan plan)
+        {
+            var context = new OptimizationContext(root, config, new OptimizationReport(),
+                AvatarReferenceGraph.Build(root, config.conservativeReferenceProtection),
+                new AssetCloneRegistry(), CancellationToken.None);
+            var rows = MeshDecimationRules.BuildAppearancePlan(context);
+            foreach (var row in rows)
+            {
+                var options = new DecimationOptions
+                {
+                    EnableSmartLink = true,
+                    VertexLocks = row.VertexLocks
+                };
+                plan.Requests.Add(new DecimationBatchRequest(row.Source,
+                    row.Renderer as SkinnedMeshRenderer, row.Target, options));
+                plan.Items.Add(new PlanItem
+                {
+                    Path = row.Id,
+                    Source = row.Source,
+                    Before = CoreMeshUtility.CountTriangles(row.Source),
+                    Target = row.Target
+                });
+            }
         }
 
         // Mirrors DefaultOptimizationPasses.MeshDecimationPass.ExecuteLegacyRatio.
@@ -226,16 +285,23 @@ namespace SHIKI.ADO.Editor
                 if (graph.IsProtected(renderer, ProtectionScope.MeshGeometry)) continue;
 
                 int triangleCount = CoreMeshUtility.CountTriangles(mesh);
-                if (triangleCount <= 4) continue;
-                int target = DecimateMeshReducer.Target(triangleCount, config.decimateRatio);
-                if (target >= triangleCount) continue;
+                if (triangleCount <= 1) continue;
+                if (!MeshDecimationRules.TryResolveRatioTarget(config, root, renderer, mesh,
+                        out string targetId, out int target)) continue;
 
-                bool[] locks = ReductionRegionProtection.BuildVertexLocks(root, renderer, mesh);
+                bool[] locks = config.decimateUseSoftFaceProtection
+                    ? null
+                    : ReductionRegionProtection.BuildVertexLocks(root, renderer, mesh);
+                float[] importance = config.decimateUseSoftFaceProtection
+                    ? ReductionRegionProtection.BuildVertexImportance(root, renderer, mesh)
+                    : null;
                 var options = new DecimationOptions
                 {
                     EnableSmartLink = true,
                     SeamSafeCollapse = config.decimatePreserveSeams,
                     VertexLocks = locks,
+                    VertexImportanceWeights = importance,
+                    AllowAdaptiveRelaxation = config.decimateAllowAdaptiveRelaxation,
                     QualityMode = config.decimationQualityMode
                 };
                 if (!config.decimatePreserveSeams)
@@ -248,7 +314,7 @@ namespace SHIKI.ADO.Editor
                     target, options));
                 plan.Items.Add(new PlanItem
                 {
-                    Path = HierarchyId.Of(root.transform, renderer.transform),
+                    Path = targetId,
                     Source = mesh,
                     Before = triangleCount,
                     Target = target
@@ -263,14 +329,18 @@ namespace SHIKI.ADO.Editor
         {
             long requested = Math.Max(1, config.decimateTargetTriangles);
             plan.RequestedTriangles = requested;
-            if (plan.TotalBefore <= requested) return;
+            if (plan.TotalBefore <= requested &&
+                !MeshDecimationRules.HasExplicitFixedReduction(config, root)) return;
 
             var renderers = visible.Where(renderer => CoreAvatarAnalyzer.MeshOf(renderer)).ToArray();
             var externallyFixed = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var renderer in renderers)
+            if (!config.decimateUseSoftFaceProtection)
             {
-                if (graph.IsProtected(renderer, ProtectionScope.MeshGeometry))
-                    externallyFixed.Add(HierarchyId.Of(root.transform, renderer.transform));
+                foreach (var renderer in renderers)
+                {
+                    if (graph.IsProtected(renderer, ProtectionScope.MeshGeometry))
+                        externallyFixed.Add(HierarchyId.Of(root.transform, renderer.transform));
+                }
             }
 
             DecimateTargetPlanner.Plan targetPlan;
@@ -293,7 +363,12 @@ namespace SHIKI.ADO.Editor
                 if (externallyFixed.Contains(id)) continue;
                 if (!DecimateTargetPlanner.SupportedForPlanning(mesh, renderer, out _)) continue;
 
-                bool[] locks = ReductionRegionProtection.BuildVertexLocks(root, renderer, mesh);
+                bool[] locks = config.decimateUseSoftFaceProtection
+                    ? null
+                    : ReductionRegionProtection.BuildVertexLocks(root, renderer, mesh);
+                float[] importance = config.decimateUseSoftFaceProtection
+                    ? ReductionRegionProtection.BuildVertexImportance(root, renderer, mesh)
+                    : null;
                 int minimum = (int)Math.Min(triangleCount,
                     ReductionRegionProtection.MinimumTriangleCount(mesh, locks));
                 int target = Math.Max(1, Math.Max(minimum, Math.Min(triangleCount, planTarget)));
@@ -304,6 +379,8 @@ namespace SHIKI.ADO.Editor
                     EnableSmartLink = true,
                     SeamSafeCollapse = config.decimatePreserveSeams,
                     VertexLocks = locks,
+                    VertexImportanceWeights = importance,
+                    AllowAdaptiveRelaxation = config.decimateAllowAdaptiveRelaxation,
                     QualityMode = config.decimationQualityMode
                 };
                 if (!config.decimatePreserveSeams)
@@ -432,7 +509,7 @@ namespace SHIKI.ADO.Editor
                             keepSource = true;
                         else if (plan.PreserveBlendShapes && item.Source.blendShapeCount > 0 &&
                                  !BlendShapePreservation.Maintained(item.Source, candidate,
-                                     item.Target, out reason))
+                                     item.Target, out reason, plan.RelaxBlendShapes))
                             keepSource = true;
                     }
 

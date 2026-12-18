@@ -29,6 +29,13 @@ namespace SHIKI.AvatarOptimization
         AllCompatibleGroups = 1
     }
 
+    public enum MaterialMergePolicy
+    {
+        Auto = 0,
+        Never = 1,
+        GroupWith = 2
+    }
+
     public enum OptimizationSeverity
     {
         Info = 0,

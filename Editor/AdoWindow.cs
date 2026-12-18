@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading;
 using SHIKI.ADO;
 using SHIKI.AvatarOptimization;
+using SHIKI.AvatarOptimization.Pipeline.Passes;
 using SHIKI.AvatarOptimization.Safety;
 using SHIKI.AvatarOptimization.UI;
 using SHIKI.UI;
@@ -1080,57 +1081,47 @@ namespace SHIKI.ADO.Editor
             var card = Surface();
             parent.Add(card);
 
-            bool fast = profile.reducePolygons && profile.decimatePolygons;
+            bool decimate = profile.reducePolygons && profile.decimatePolygons;
+            bool performance = decimate && profile.decimatePerformancePriority;
             bool appearance = profile.reducePolygons && profile.appearanceAwareReduction && !profile.decimatePolygons;
-            bool enabled = fast || appearance;
-            int mode = !enabled ? 0 : appearance ? 1 : 2;
-            var method = new ShikiSegmented(new[] { T("polygons_none"), T("polygons_appearance"), T("polygons_fast") },
-                mode) { name = "ado-polygons-method" };
+            bool enabled = decimate || appearance;
+            int mode = !enabled ? 0 : appearance ? 1 : performance ? 3 : 2;
+            bool ratioMode = mode == 2 && !profile.decimateAutoAdjust;
+            var method = new ShikiSegmented(new[]
+            {
+                T("polygons_none"), T("polygons_appearance"), T("polygons_standard"), T("polygons_performance")
+            }, mode) { name = "ado-polygons-method" };
             method.RegisterValueChangedCallback(evt =>
             {
                 profile.reducePolygons = evt.newValue != 0;
                 profile.appearanceAwareReduction = evt.newValue == 1;
-                profile.decimatePolygons = evt.newValue == 2;
+                profile.decimatePolygons = evt.newValue >= 2;
+                profile.decimatePerformancePriority = evt.newValue == 3;
+                if (evt.newValue >= 2) profile.decimateAutoAdjust = true;
                 CommitProfile();
                 BuildUi();
             });
             AddRow(card.Body, "polygons_method", method, "polygons_method_desc");
+            if (mode == 3)
+                card.Body.Add(PreviewDescriptionLabel(T("polygons_performance_desc")));
 
-            int targetValue = fast ? profile.decimateTargetTriangles : profile.targetTriangles;
-            var target = OptimizationCommonPanels.IntControl(targetValue,
-                1000, 100000, 1000, value =>
-                {
-                    if (fast) profile.decimateTargetTriangles = value;
-                    else profile.targetTriangles = value;
-                    CommitProfile();
-                });
-            target.SetEnabled(enabled);
-            AddRow(card.Body, "polygons_target", target,
-                fast ? "polygons_target_desc" : "polygons_target_appearance_desc");
-
-            var auto = OptimizationCommonPanels.Switch(profile.decimateAutoAdjust, value =>
+            long totalTriangles = TotalVisibleTriangles(targetAvatar);
+            int targetUpperBound = TargetUpperBound(totalTriangles);
+            int targetValue = decimate ? profile.decimateTargetTriangles : profile.targetTriangles;
+            var target = TargetTriangleControl(targetValue, 1, targetUpperBound, value =>
             {
-                profile.decimateAutoAdjust = value;
+                ApplyOverallTarget(profile, decimate, value, totalTriangles);
                 CommitProfile();
-                BuildUi();
-            });
-            auto.SetEnabled(fast);
-            AddRow(card.Body, "polygons_target_auto", auto, "polygons_target_auto_desc");
+            }, "ado-polygons-target");
+            target.SetEnabled(enabled && !ratioMode);
+            string targetDescription = mode == 1 ? "polygons_target_appearance_desc"
+                : mode == 3 ? "polygons_target_performance_desc"
+                : ratioMode ? "polygons_ratio_toggle_desc"
+                : "polygons_target_desc";
+            AddRow(card.Body, "polygons_target", target, targetDescription);
 
-            if (fast && profile.decimateAutoAdjust)
+            if (mode >= 2 && !ratioMode)
                 card.Body.Add(PreviewDescriptionLabel(T("polygons_auto_note")));
-
-            var ratio = OptimizationCommonPanels.PercentControl(profile.decimateRatio, value =>
-            {
-                profile.decimateRatio = value;
-                CommitProfile();
-            }, minimum: 0.05f);
-            // Survey E.2: when Auto-Plan (or the auto-adjust switch) selected an absolute target,
-            // the core executes the absolute branch and the ratio slider is a no-op. Say so.
-            var ratioRow = new ShikiFormRow(T("polygons_ratio"),
-                profile.decimateAutoAdjust ? T("polygons_ratio_disabled") : null, null, ratio);
-            if (!fast || profile.decimateAutoAdjust) ratio.SetEnabled(false);
-            card.Body.Add(ratioRow);
 
             AddSwitchRow(card.Body, "polygons_seams", "polygons_seams_desc", profile.decimatePreserveSeams,
                 value => { profile.decimatePreserveSeams = value; CommitProfile(); });
@@ -1139,6 +1130,29 @@ namespace SHIKI.ADO.Editor
                 new[] { T("qem_fast"), T("qem_balanced"), T("qem_high") },
                 Mathf.Clamp(profile.decimationQualityMode, 0, 2),
                 value => { profile.decimationQualityMode = value; CommitProfile(); }), "qem_quality_desc");
+
+            var advanced = new ShikiCard(T("polygons_advanced"), T("polygons_advanced_desc"));
+            advanced.AddToClassList("ado-surface");
+            parent.Add(advanced);
+
+            var ratioToggle = OptimizationCommonPanels.Switch(ratioMode, value =>
+            {
+                profile.decimateAutoAdjust = !value;
+                CommitProfile();
+                BuildUi();
+            });
+            ratioToggle.name = "ado-polygons-ratio-toggle";
+            ratioToggle.SetEnabled(mode == 2);
+            AddRow(advanced.Body, "polygons_ratio_toggle", ratioToggle, "polygons_ratio_toggle_desc");
+
+            var ratio = OptimizationCommonPanels.PercentControl(profile.decimateRatio, value =>
+            {
+                profile.decimateRatio = value;
+                CommitProfile();
+            }, minimum: 0.05f);
+            ratio.name = "ado-polygons-ratio";
+            ratio.SetEnabled(mode == 2 && ratioMode);
+            AddRow(advanced.Body, "polygons_ratio", ratio, "polygons_ratio_desc");
 
             BuildCommonCleanup(parent);
         }
@@ -1402,7 +1416,9 @@ namespace SHIKI.ADO.Editor
                 (profile.decimatePolygons
                     ? " · " + T("polygons_target") + " " +
                       profile.decimateTargetTriangles.ToString("N0")
-                    : string.Empty));
+                    : profile.reducePolygons && profile.appearanceAwareReduction
+                        ? " · " + T("polygons_target") + " " + profile.targetTriangles.ToString("N0")
+                        : string.Empty));
             global.AddToClassList("ado-description");
             global.style.whiteSpace = WhiteSpace.Normal;
             listing.Body.Add(global);
@@ -1542,6 +1558,14 @@ namespace SHIKI.ADO.Editor
                     targetRow.style.paddingLeft = 16f;
                     targetRow.style.paddingRight = 16f;
                     targetRow.style.paddingBottom = 6f;
+                    var modeChoices = new[] { T("meshes_ratio_mode"), T("meshes_target_mode") };
+                    var targetModeSelect = new ShikiSelect(modeChoices,
+                        rule != null && rule.useTargetTriangles ? 1 : 0)
+                    { name = "ado-mesh-mode-" + id };
+                    targetModeSelect.style.minWidth = 128f;
+                    targetModeSelect.style.marginRight = 8f;
+                    targetModeSelect.tooltip = T("meshes_ratio_mode") + " / " + T("meshes_target_mode");
+                    targetRow.Add(targetModeSelect);
                     var ratioLabel = new Label(T("meshes_ratio_value")) { name = "ado-mesh-ratio-label-" + id };
                     ratioLabel.style.minWidth = 84f;
                     ratioLabel.style.marginRight = 8f;
@@ -1549,7 +1573,10 @@ namespace SHIKI.ADO.Editor
                     var targetValue = new Label(string.Empty);
                     targetValue.style.minWidth = 140f;
                     targetValue.style.unityTextAlign = TextAnchor.MiddleRight;
-                    var ratioHost = OptimizationCommonPanels.PercentControl(
+                    VisualElement ratioHost = null;
+                    IntegerField targetField = null;
+                    ShikiButton reset = null;
+                    ratioHost = OptimizationCommonPanels.PercentControl(
                         ResolveMeshRatio(profile, rule, triangles), value =>
                         {
                             EditRule(id, current =>
@@ -1564,18 +1591,49 @@ namespace SHIKI.ADO.Editor
                                 if (!data.decimateLockedRendererIds.Contains(id))
                                     data.decimateLockedRendererIds.Add(id);
                             });
-                            var current = FindMeshRule(id);
-                            ratioButton.text = RatioStateText(profile, current, triangles);
-                            targetValue.text = F("meshes_triangles",
-                                ResolveMeshTarget(profile, current, triangles)) + " · " +
-                                PercentText(ResolveMeshRatio(profile, current, triangles));
+                            RefreshRatioControls();
                         });
                     ratioHost.style.flexGrow = 1f;
                     ratioHost.style.minWidth = 140f;
                     ratioHost.style.marginRight = 8f;
                     targetRow.Add(ratioHost);
+                    targetField = new IntegerField
+                    {
+                        name = "ado-mesh-target-count-" + id,
+                        isDelayed = true,
+                        value = ResolveMeshTarget(profile, rule, triangles)
+                    };
+                    targetField.style.flexGrow = 1f;
+                    targetField.style.minWidth = 140f;
+                    targetField.style.marginRight = 8f;
+                    targetField.tooltip = T("meshes_target_mode");
+                    targetRow.Add(targetField);
                     targetRow.Add(targetValue);
-                    var reset = new ShikiButton(T("meshes_override_reset"), ShikiButtonVariant.Ghost,
+                    targetModeSelect.RegisterValueChangedCallback(evt =>
+                    {
+                        var current = FindMeshRule(id);
+                        if (evt.newValue == 1)
+                        {
+                            int target = current != null && current.useTargetTriangles
+                                ? current.targetTriangles
+                                : ResolveMeshTarget(profile, current, triangles);
+                            Edit(data => SetMeshTarget(data, id, triangles, target));
+                        }
+                        else
+                        {
+                            Edit(data => SetMeshRatio(data, id,
+                                ResolveMeshRatio(profile, current, triangles)));
+                        }
+                        RenderRows();
+                    });
+                    targetField.RegisterValueChangedCallback(evt =>
+                    {
+                        int next = ClampTargetTriangles(evt.newValue, triangles);
+                        if (next != evt.newValue) targetField.SetValueWithoutNotify(next);
+                        Edit(data => SetMeshTarget(data, id, triangles, next));
+                        RefreshRatioControls();
+                    });
+                    reset = new ShikiButton(T("meshes_override_reset"), ShikiButtonVariant.Ghost,
                         onClick: () =>
                         {
                             Edit(data => ResetMeshRatio(data, id));
@@ -1712,9 +1770,16 @@ namespace SHIKI.ADO.Editor
 
                     void RefreshRatioControls()
                     {
+                        if (ratioHost == null || targetField == null || reset == null) return;
                         var current = FindMeshRule(id);
                         bool hasOverride = HasMeshOverride(current);
+                        bool targetMode = current != null && current.useTargetTriangles;
                         reset.style.display = hasOverride ? DisplayStyle.Flex : DisplayStyle.None;
+                        targetModeSelect.SetValueWithoutNotify(targetMode ? 1 : 0);
+                        ratioLabel.style.display = targetMode ? DisplayStyle.None : DisplayStyle.Flex;
+                        ratioHost.style.display = targetMode ? DisplayStyle.None : DisplayStyle.Flex;
+                        targetField.style.display = targetMode ? DisplayStyle.Flex : DisplayStyle.None;
+                        targetField.SetValueWithoutNotify(ResolveMeshTarget(profile, current, triangles));
                         ratioButton.text = RatioStateText(profile, current, triangles);
                         targetValue.text = F("meshes_triangles",
                             ResolveMeshTarget(profile, current, triangles)) + " · " +
@@ -1881,6 +1946,103 @@ namespace SHIKI.ADO.Editor
             return Mathf.RoundToInt(ratio * 100f).ToString() + "%";
         }
 
+        internal static long TotalVisibleTriangles(GameObject avatar)
+        {
+            if (!avatar) return 0L;
+            long total = 0L;
+            foreach (var renderer in avatar.GetComponentsInChildren<Renderer>(true))
+            {
+                if (!renderer || !renderer.enabled || !renderer.gameObject.activeInHierarchy) continue;
+                var mesh = CoreAvatarAnalyzer.MeshOf(renderer);
+                if (mesh) total += CoreMeshUtility.CountTriangles(mesh);
+            }
+            return total;
+        }
+
+        internal static int TargetUpperBound(long totalTriangles) =>
+            totalTriangles > 0
+                ? (int)Math.Min(int.MaxValue, totalTriangles)
+                : 1000000;
+
+        internal static int ClampTargetTriangles(int value, long totalTriangles) =>
+            Mathf.Clamp(value, 1, TargetUpperBound(totalTriangles));
+
+        internal static void ApplyOverallTarget(AdoProfileData data, bool decimate, int value,
+            long totalTriangles)
+        {
+            if (data == null) return;
+            int target = ClampTargetTriangles(value, totalTriangles);
+            if (decimate) data.decimateTargetTriangles = target;
+            else data.targetTriangles = target;
+        }
+
+        internal static void SetMeshTarget(AdoProfileData data, string id, long triangles, int target)
+        {
+            if (data == null || string.IsNullOrEmpty(id)) return;
+            data.meshRules ??= new List<AdoMeshRule>();
+            var rule = FindMeshRule(data, id);
+            if (rule == null)
+            {
+                rule = new AdoMeshRule { rendererId = id, decimateRatio = data.decimateRatio };
+                data.meshRules.Add(rule);
+            }
+            rule.useTargetTriangles = true;
+            rule.targetTriangles = ClampTargetTriangles(target, triangles);
+            rule.useCustomDecimateRatio = false;
+            data.decimateAutoManagedRendererIds?.Remove(id);
+            data.decimateLockedRendererIds?.Remove(id);
+        }
+
+        internal static void SetMeshRatio(AdoProfileData data, string id, float ratio)
+        {
+            if (data == null || string.IsNullOrEmpty(id)) return;
+            data.meshRules ??= new List<AdoMeshRule>();
+            var rule = FindMeshRule(data, id);
+            if (rule == null)
+            {
+                rule = new AdoMeshRule { rendererId = id };
+                data.meshRules.Add(rule);
+            }
+            rule.useCustomDecimateRatio = true;
+            rule.decimateRatio = Mathf.Clamp(ratio, 0.01f, 1f);
+            rule.useTargetTriangles = false;
+            data.decimateAutoManagedRendererIds?.Remove(id);
+            data.decimateLockedRendererIds ??= new List<string>();
+            if (!data.decimateLockedRendererIds.Contains(id))
+                data.decimateLockedRendererIds.Add(id);
+        }
+
+        private static VisualElement TargetTriangleControl(int value, int minimum, int maximum,
+            Action<int> changed, string name)
+        {
+            int safeMinimum = Mathf.Max(1, minimum);
+            int safeMaximum = Mathf.Max(maximum, safeMinimum + 1);
+            int safeValue = Mathf.Clamp(value, minimum, maximum);
+            var label = new Label(safeValue.ToString("N0"));
+            label.style.minWidth = 64f;
+            label.style.marginLeft = 8f;
+            label.style.unityTextAlign = TextAnchor.MiddleRight;
+            label.style.whiteSpace = WhiteSpace.NoWrap;
+            var slider = new ShikiSlider(safeMinimum, safeMaximum, 1f, safeValue)
+            { name = name + "-slider" };
+            slider.NumberField.name = name + "-number";
+            slider.style.flexGrow = 1f;
+            slider.RegisterValueChangedCallback(evt =>
+            {
+                int next = Mathf.Clamp(Mathf.RoundToInt(evt.newValue), minimum, maximum);
+                if (!Mathf.Approximately(evt.newValue, next))
+                    slider.SetValueWithoutNotify(next);
+                label.text = next.ToString("N0");
+                changed?.Invoke(next);
+            });
+            var row = new VisualElement();
+            row.style.flexDirection = FlexDirection.Row;
+            row.style.alignItems = Align.Center;
+            row.Add(slider);
+            row.Add(label);
+            return row;
+        }
+
         private void BuildStructureSettings(VisualElement parent)
         {
             Heading(parent, T("page_structure"), T("desc_structure"));
@@ -2038,7 +2200,132 @@ namespace SHIKI.ADO.Editor
             var materialMaster = (VisualElement)materials.Body[materials.Body.childCount - 1];
             materials.Body.RemoveAt(materials.Body.childCount - 1);
             materials.Body.Insert(0, materialMaster);
+            BuildMaterialMergeRules(parent, materialOptions);
             SetEnabled(materialOptions, profile.optimizeMaterials);
+        }
+
+        private void BuildMaterialMergeRules(VisualElement parent, List<VisualElement> materialOptions)
+        {
+            var card = new ShikiCard(T("material_rules"), T("material_rules_desc"));
+            card.AddToClassList("ado-surface");
+            parent.Add(card);
+            materialOptions.Add(card);
+            if (!targetAvatar)
+            {
+                card.Body.Add(new Label(T("status_choose_avatar")));
+                return;
+            }
+
+            var materials = new List<Material>();
+            foreach (var renderer in targetAvatar.GetComponentsInChildren<Renderer>(true))
+            {
+                if (!renderer) continue;
+                foreach (var material in renderer.sharedMaterials)
+                    if (material && !materials.Contains(material)) materials.Add(material);
+            }
+            materials.Sort((left, right) =>
+            {
+                int byName = string.Compare(left.name, right.name, StringComparison.Ordinal);
+                if (byName != 0) return byName;
+                return string.Compare(AssetDatabase.GetAssetPath(left), AssetDatabase.GetAssetPath(right),
+                    StringComparison.Ordinal);
+            });
+            if (materials.Count == 0)
+            {
+                card.Body.Add(new Label(T("material_no_materials")));
+                return;
+            }
+
+            profile.materialMergeRules ??= new List<AdoMaterialRule>();
+            foreach (var material in materials)
+            {
+                string path = AssetDatabase.GetAssetPath(material);
+                string guid = string.IsNullOrEmpty(path) ? "" : AssetDatabase.AssetPathToGUID(path);
+                var row = new VisualElement();
+                row.style.flexDirection = FlexDirection.Row;
+                row.style.alignItems = Align.Center;
+                row.style.marginBottom = 4f;
+
+                var info = new VisualElement();
+                info.style.flexGrow = 1f;
+                info.style.minWidth = 0f;
+                var name = new Label(material.name) { displayTooltipWhenElided = true };
+                name.tooltip = string.IsNullOrEmpty(path) ? material.name : path;
+                info.Add(name);
+                if (!string.IsNullOrEmpty(path))
+                {
+                    var pathLabel = new Label(path);
+                    pathLabel.AddToClassList("ado-description");
+                    pathLabel.style.whiteSpace = WhiteSpace.NoWrap;
+                    info.Add(pathLabel);
+                }
+                row.Add(info);
+
+                var rule = FindMaterialMergeRule(guid, path, material.name);
+                int policy = rule != null ? Mathf.Clamp(rule.policy, 0, 2) : 0;
+                var policySelect = new ShikiSelect(new[]
+                {
+                    T("material_policy_auto"), T("material_policy_never"), T("material_policy_group")
+                }, policy) { name = "ado-material-policy-" + material.name };
+                policySelect.style.width = 148f;
+                policySelect.style.marginLeft = 8f;
+                SetSelectTooltip(policySelect);
+                var groupField = new TextField
+                {
+                    value = rule?.groupId ?? "",
+                    isDelayed = true,
+                    tooltip = T("material_group_desc")
+                };
+                groupField.style.width = 140f;
+                groupField.style.marginLeft = 8f;
+                groupField.style.display = policy == 2 ? DisplayStyle.Flex : DisplayStyle.None;
+
+                policySelect.RegisterValueChangedCallback(evt =>
+                {
+                    var current = FindOrCreateMaterialMergeRule(guid, path, material.name);
+                    current.policy = evt.newValue;
+                    CommitProfile();
+                    BuildUi();
+                });
+                groupField.RegisterValueChangedCallback(evt =>
+                {
+                    var current = FindOrCreateMaterialMergeRule(guid, path, material.name);
+                    current.groupId = evt.newValue ?? "";
+                    CommitProfile();
+                });
+                row.Add(policySelect);
+                row.Add(groupField);
+                card.Body.Add(row);
+            }
+        }
+
+        private AdoMaterialRule FindMaterialMergeRule(string guid, string path, string name) =>
+            profile.materialMergeRules?.Find(rule => MaterialRuleMatches(rule, guid, path, name));
+
+        private AdoMaterialRule FindOrCreateMaterialMergeRule(string guid, string path, string name)
+        {
+            profile.materialMergeRules ??= new List<AdoMaterialRule>();
+            var rule = FindMaterialMergeRule(guid, path, name);
+            if (rule != null) return rule;
+            rule = new AdoMaterialRule
+            {
+                materialGuid = guid ?? "",
+                materialPath = path ?? "",
+                materialName = name ?? ""
+            };
+            profile.materialMergeRules.Add(rule);
+            return rule;
+        }
+
+        private static bool MaterialRuleMatches(AdoMaterialRule rule, string guid, string path, string name)
+        {
+            if (rule == null) return false;
+            if (!string.IsNullOrEmpty(rule.materialGuid))
+                return string.Equals(rule.materialGuid, guid, StringComparison.Ordinal);
+            if (!string.IsNullOrEmpty(rule.materialPath))
+                return string.Equals(rule.materialPath, path, StringComparison.OrdinalIgnoreCase);
+            return !string.IsNullOrEmpty(rule.materialName) &&
+                   string.Equals(rule.materialName, name, StringComparison.Ordinal);
         }
 
         private static void SetEnabled(List<VisualElement> controls, bool enabled)
@@ -2689,7 +2976,16 @@ namespace SHIKI.ADO.Editor
             profile.decimateRatio = config.decimateRatio;
             profile.decimateTargetTriangles = config.decimateTargetTriangles;
             profile.targetTriangles = config.appearanceTargetTriangles;
-            profile.decimateAutoAdjust = config.decimateAutoAdjust;
+            bool performancePriority = MeshDecimationRules.IsPerformancePriority(config);
+            bool wasPerformancePriority = profile.decimatePerformancePriority;
+            profile.decimatePerformancePriority = performancePriority;
+            // Performance priority forces the absolute path when it maps back to the core config.
+            // When the profile already carried that mode, keep the stored ratio/target switch;
+            // otherwise the derived auto-adjust value must not leak into a fresh import.
+            profile.decimateAutoAdjust = performancePriority && !wasPerformancePriority &&
+                                         config.reducePolygons && config.decimatePolygons
+                ? false
+                : config.decimateAutoAdjust;
             profile.decimatePreserveSeams = config.decimatePreserveSeams;
             profile.decimateDisabledRendererIds = Copy(config.decimateDisabledRendererIds);
             profile.decimateLockedRendererIds = Copy(config.decimateLockedRendererIds);
@@ -2747,6 +3043,8 @@ namespace SHIKI.ADO.Editor
             profile.atlasCompatibleMaterials = config.atlasCompatibleMaterials;
             profile.atlasMaxSize = config.atlasMaxSize;
             profile.atlasPadding = config.atlasPadding;
+            profile.materialMergeRules = config.materialMergeRules?.Where(rule => rule != null)
+                .Select(ToAdoMaterialRule).ToList() ?? new List<AdoMaterialRule>();
             profile.optimizeTextures = config.optimizeTextures;
 
             profile.conservativeReferenceProtection = config.conservativeReferenceProtection;
@@ -2755,6 +3053,19 @@ namespace SHIKI.ADO.Editor
             profile.excludedObjectIds = Copy(config.excludedObjectIds);
             profile.disabledPhysBoneIds = Copy(config.disabledPhysBoneIds);
             profile.outputFolder = config.outputFolder;
+        }
+
+        private static AdoMaterialRule ToAdoMaterialRule(MaterialMergeRule rule)
+        {
+            if (rule == null) return null;
+            return new AdoMaterialRule
+            {
+                materialGuid = rule.materialGuid ?? "",
+                materialPath = rule.materialPath ?? "",
+                materialName = rule.materialName ?? "",
+                policy = (int)rule.policy,
+                groupId = rule.groupId ?? ""
+            };
         }
 
         private static AdoAppearanceSettings ToAdoAppearance(AppearanceReductionConfig config)

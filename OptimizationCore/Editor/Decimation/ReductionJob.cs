@@ -252,7 +252,7 @@ namespace SHIKI.AvatarOptimization.Decimation
             }
             double cost = EvaluateQuadric(q, p);
             if (!IsFiniteDouble(cost)) return false;
-            cost = math.max(0.0, cost) + AttributePenalty(keep, rem);
+            cost = (math.max(0.0, cost) + AttributePenalty(keep, rem)) * GetEdgeImportance(keep, rem);
 
             if (reduction == 1 && P.SmartLinks && P.PairCells > 0 && Locked[keep] == 0 &&
                 FindSeamPartner(keep, rem, out int partnerA, out int partnerB))
@@ -459,8 +459,9 @@ namespace SHIKI.AvatarOptimization.Decimation
 
             cand.A = keep1;
             cand.B = rem1;
-            cand.Cost = math.max(0.0, pairedCost) +
-                AttributePenalty(keep1, rem1) + AttributePenalty(partnerA, partnerB);
+            double pairImp = math.max(GetEdgeImportance(keep1, rem1), GetEdgeImportance(partnerA, partnerB));
+            cand.Cost = (math.max(0.0, pairedCost) +
+                AttributePenalty(keep1, rem1) + AttributePenalty(partnerA, partnerB)) * pairImp;
             cand.Position = pos;
             cand.VersionA = Version[keep1];
             cand.VersionB = Version[rem1];
@@ -591,8 +592,10 @@ namespace SHIKI.AvatarOptimization.Decimation
             DecimationCollapseTraceWriter trace, bool pairedCandidate)
         {
             Quadric[keep] = Quadric[keep] + Quadric[rem];
+            if (HasVertexImportance && VertexImportance.IsCreated && keep < VertexImportance.Length && rem < VertexImportance.Length)
+                VertexImportance[keep] = math.max(VertexImportance[keep], VertexImportance[rem]);
             bool remWasWelded = WasWelded[rem] != 0;
-            MergeAttributes(keep, rem, p, t);
+            MergeAttributes(keep, rem, p, t, pairedCandidate);
 
             for (int node = Head[rem]; node >= 0;)
             {
@@ -785,8 +788,18 @@ namespace SHIKI.AvatarOptimization.Decimation
 
         // ---------------------------------------------------------------- attributes
 
-        private void MergeAttributes(int keep, int rem, double3 p, double t)
+        private void MergeAttributes(int keep, int rem, double3 p, double t, bool pairedCandidate)
         {
+            bool useBaryUv = false;
+            int3 baryTri = default;
+            double3 baryW = default;
+            if (P.UseBarycentricUv && !pairedCandidate)
+            {
+                double3 edgePoint = math.lerp(Position[rem], Position[keep], t);
+                if (math.distancesq(p, edgePoint) > 1e-16)
+                    useBaryUv = TryFindBarycentricTriangle(keep, rem, p, out baryTri, out baryW);
+            }
+
             Position[keep] = p;
             UpdatePositionBucket(keep);
             if (Normal.IsCreated)
@@ -820,7 +833,17 @@ namespace SHIKI.AvatarOptimization.Decimation
                 if (UvDimension[channel] <= 0) continue;
                 NativeArray<float4> uv = GetUv(channel);
                 if (!uv.IsCreated) continue;
-                uv[keep] = math.lerp(uv[rem], uv[keep], (float)t);
+                if (useBaryUv)
+                {
+                    float4 u0 = uv[baryTri.x];
+                    float4 u1 = uv[baryTri.y];
+                    float4 u2 = uv[baryTri.z];
+                    uv[keep] = (float)baryW.x * u0 + (float)baryW.y * u1 + (float)baryW.z * u2;
+                }
+                else
+                {
+                    uv[keep] = math.lerp(uv[rem], uv[keep], (float)t);
+                }
             }
             if (HasBones) MergeBones(keep, rem, t);
             for (int f = 0; f < BlendShapeFrameCount; f++)
@@ -832,6 +855,67 @@ namespace SHIKI.AvatarOptimization.Decimation
                     math.lerp(DeltaNormals[offset + rem], DeltaNormals[offset + keep], (float)t);
                 DeltaTangents[offset + keep] =
                     math.lerp(DeltaTangents[offset + rem], DeltaTangents[offset + keep], (float)t);
+            }
+        }
+
+        private bool TryFindBarycentricTriangle(int keep, int rem, double3 p, out int3 bestTri, out double3 bestW)
+        {
+            bestTri = default;
+            bestW = default;
+            double bestDistSq = double.MaxValue;
+            bool found = false;
+            ScanBarycentricFan(keep, keep, rem, p, ref bestTri, ref bestW, ref bestDistSq, ref found);
+            ScanBarycentricFan(rem, keep, rem, p, ref bestTri, ref bestW, ref bestDistSq, ref found);
+            return found;
+        }
+
+        private void ScanBarycentricFan(int vertex, int keep, int rem, double3 p,
+            ref int3 bestTri, ref double3 bestW, ref double bestDistSq, ref bool found)
+        {
+            for (int node = Head[vertex]; node >= 0; node = Next[node])
+            {
+                int tIdx = node / 3;
+                if (TriActive[tIdx] == 0) continue;
+                int3 tri = Triangle[tIdx];
+                bool hasK = tri.x == keep || tri.y == keep || tri.z == keep;
+                bool hasR = tri.x == rem || tri.y == rem || tri.z == rem;
+                if (hasK && hasR) continue;
+
+                double3 a = Position[tri.x];
+                double3 b = Position[tri.y];
+                double3 c = Position[tri.z];
+                double3 v0 = b - a;
+                double3 v1 = c - a;
+                double3 v2 = p - a;
+                double d00 = math.dot(v0, v0);
+                double d01 = math.dot(v0, v1);
+                double d11 = math.dot(v1, v1);
+                double denom = d00 * d11 - d01 * d01;
+                if (math.abs(denom) <= 1e-24) continue;
+
+                double d20 = math.dot(v2, v0);
+                double d21 = math.dot(v2, v1);
+                double w1 = (d11 * d20 - d01 * d21) / denom;
+                double w2 = (d00 * d21 - d01 * d20) / denom;
+                double w0 = 1.0 - w1 - w2;
+                if (w0 < -0.05 || w1 < -0.05 || w2 < -0.05) continue;
+
+                w0 = math.max(0.0, w0);
+                w1 = math.max(0.0, w1);
+                w2 = math.max(0.0, w2);
+                double sum = w0 + w1 + w2;
+                if (sum <= 1e-18) continue;
+                w0 /= sum; w1 /= sum; w2 /= sum;
+
+                double3 proj = a * w0 + b * w1 + c * w2;
+                double distSq = math.distancesq(p, proj);
+                if (distSq < bestDistSq)
+                {
+                    bestDistSq = distSq;
+                    bestTri = tri;
+                    bestW = new double3(w0, w1, w2);
+                    found = true;
+                }
             }
         }
 
@@ -920,12 +1004,32 @@ namespace SHIKI.AvatarOptimization.Decimation
                 if (Heap.Length == 0)
                 {
                     int remaining = TriCount - TargetTriangles;
-                    if (Deferred.Length == 0 || remaining == LastRemainingWithDeferred) break;
-                    LastRemainingWithDeferred = remaining;
-                    for (int i = 0; i < Deferred.Length; i++) Push(Deferred[i]);
-                    Deferred.Clear();
-                    if (Heap.Length == 0) break;
-                    continue;
+                    if (Deferred.Length > 0 && remaining != LastRemainingWithDeferred)
+                    {
+                        LastRemainingWithDeferred = remaining;
+                        for (int i = 0; i < Deferred.Length; i++) Push(Deferred[i]);
+                        Deferred.Clear();
+                        if (Heap.Length > 0) continue;
+                    }
+                    if (P.AllowAdaptiveRelaxation && RelaxationStage < 2 && TriCount > TargetTriangles)
+                    {
+                        RelaxationStage++;
+                        if (RelaxationStage == 1)
+                        {
+                            P.MinNormalDot = math.min(P.MinNormalDot, -0.15);
+                            P.MinQuality = math.min(P.MinQuality, 1e-4);
+                        }
+                        else
+                        {
+                            P.MinNormalDot = math.min(P.MinNormalDot, -0.5);
+                            P.MinQuality = 0.0;
+                        }
+                        Deferred.Clear();
+                        LastRemainingWithDeferred = -1;
+                        SeedInitialCandidates();
+                        if (Heap.Length > 0) continue;
+                    }
+                    break;
                 }
                 if (budget.MaxPops <= 0) break;
                 budget.MaxPops--;
@@ -1025,6 +1129,7 @@ namespace SHIKI.AvatarOptimization.Decimation
                 {
                     if (code == RejectFlip) Counters.RejectedFlip++;
                     else if (code == RejectNormalDot) Counters.RejectedNormalDot++;
+                    else if (code == RejectUvFoldover) Counters.RejectedUvFoldover++;
                     else Counters.RejectedSliver++;
                     if (c.Retries < P.MaxRetries &&
                         MakeCandidate(c.A, c.B, c.Retries + 1, ref ScratchC, out CollapseCandidate retryInvalidPlacement) &&
@@ -1143,6 +1248,9 @@ namespace SHIKI.AvatarOptimization.Decimation
         public int LastRemainingWithDeferred;
         public int HeapCompactThreshold;
         public int Stalled;
+        public int RelaxationStage;
+        public double MinNormalDot;
+        public double MinQuality;
         public int CollapseBudget;
         public int MaxPops;
         public int PopsDone;

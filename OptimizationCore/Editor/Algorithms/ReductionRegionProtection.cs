@@ -62,6 +62,77 @@ namespace SHIKI.AvatarOptimization
             return any ? locked : null;
         }
 
+        /// <summary>
+        /// Builds soft per-vertex QEM importance weights (&gt;= 1) for facial / expression / eye /
+        /// mouth regions instead of binary locks. Used for deep targets (such as Android 15k/20k)
+        /// so body/outfit/hair simplify first and the face is only gently simplified if required.
+        /// </summary>
+        internal static float[] BuildVertexImportance(GameObject avatar, Renderer renderer, Mesh mesh)
+        {
+            if (!mesh || !mesh.isReadable || mesh.vertexCount == 0) return null;
+
+            bool hasFaceShapes = HasFaceExpressionShapes(mesh);
+            bool hasNamedInterior = IsDedicatedInteriorName(renderer ? renderer.name : null) ||
+                                    IsDedicatedInteriorName(mesh.name);
+            var materials = renderer ? renderer.sharedMaterials : null;
+            bool hasInteriorMaterial = false;
+            if (materials != null)
+                for (int i = 0; i < materials.Length; i++)
+                    if (materials[i] && IsEyeOrMouthInterior(materials[i].name))
+                    { hasInteriorMaterial = true; break; }
+
+            if (!hasFaceShapes && !hasNamedInterior && !hasInteriorMaterial) return null;
+
+            var weights = new float[mesh.vertexCount];
+            for (int i = 0; i < weights.Length; i++) weights[i] = 1f;
+            bool any = false;
+
+            if (hasFaceShapes && renderer is SkinnedMeshRenderer skin)
+            {
+                var headMask = new bool[mesh.vertexCount];
+                if (LockHeadDominantVertices(avatar, skin, mesh, headMask))
+                {
+                    for (int i = 0; i < headMask.Length; i++)
+                        if (headMask[i]) { weights[i] = Math.Max(weights[i], 6f); any = true; }
+                }
+            }
+
+            if (hasFaceShapes)
+            {
+                var exprMask = new bool[mesh.vertexCount];
+                if (LockExpressionVertices(mesh, exprMask))
+                {
+                    for (int i = 0; i < exprMask.Length; i++)
+                        if (exprMask[i]) { weights[i] = Math.Max(weights[i], 12f); any = true; }
+                }
+            }
+
+            if (hasNamedInterior)
+            {
+                for (int i = 0; i < weights.Length; i++) weights[i] = Math.Max(weights[i], 25f);
+                any = true;
+            }
+
+            if (hasInteriorMaterial && materials != null)
+            {
+                int subMeshCount = Math.Min(mesh.subMeshCount, materials.Length);
+                for (int subMesh = 0; subMesh < subMeshCount; subMesh++)
+                {
+                    if (!materials[subMesh] || !IsEyeOrMouthInterior(materials[subMesh].name)) continue;
+                    var indices = mesh.GetIndices(subMesh);
+                    for (int i = 0; i < indices.Length; i++)
+                    {
+                        int vertex = indices[i];
+                        if ((uint)vertex >= (uint)weights.Length) continue;
+                        weights[vertex] = Math.Max(weights[vertex], 25f);
+                        any = true;
+                    }
+                }
+            }
+
+            return any ? weights : null;
+        }
+
         internal static bool HasFaceExpressionShapes(Mesh mesh)
         {
             if (!mesh) return false;

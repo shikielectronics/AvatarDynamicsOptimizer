@@ -21,6 +21,7 @@ namespace SHIKI.AvatarOptimization.Decimation
         public int RejectedFlip;
         public int RejectedNormalDot;
         public int RejectedSliver;
+        public int RejectedUvFoldover;
         public int RejectedInvalidPlacement;
         public int RejectedNoPlacement;
         public int RejectedPairedPlacement;
@@ -119,6 +120,10 @@ namespace SHIKI.AvatarOptimization.Decimation
         public double SkinWeightMul;      // phase 4 skin-weight discontinuity penalty weight
         public double BlendShapeMul;      // phase 4 blend-shape delta penalty weight
         public double PoseAwareMul;       // phase 4 representative-pose quadric weight
+        public bool UseBarycentricUv;     // independent UV0-UV7 barycentric interpolation
+        public bool PreventUvFoldover;    // reject collapses that invert 2D UV0 triangle orientation
+        public double UvStretchMul;       // UV-to-3D Jacobian stretch distortion penalty weight
+        public bool AllowAdaptiveRelaxation; // relax normal/sliver thresholds if stalled above target
     }
 
     /// <summary>
@@ -214,6 +219,8 @@ namespace SHIKI.AvatarOptimization.Decimation
         public NativeArray<int> Submesh;
         public NativeArray<int> Version;
         public NativeArray<int> Locked;
+        public NativeArray<float> VertexImportance;
+        public bool HasVertexImportance;
         public NativeArray<byte> VertexActive;
         public NativeArray<byte> WasWelded;
 
@@ -281,6 +288,7 @@ namespace SHIKI.AvatarOptimization.Decimation
         public ReductionParams P;
         public ReductionCounters Counters;
         public int Stalled;
+        public int RelaxationStage;
 
         public void Dispose()
         {
@@ -295,6 +303,7 @@ namespace SHIKI.AvatarOptimization.Decimation
             if (Submesh.IsCreated) Submesh.Dispose();
             if (Version.IsCreated) Version.Dispose();
             if (Locked.IsCreated) Locked.Dispose();
+            if (VertexImportance.IsCreated) VertexImportance.Dispose();
             if (VertexActive.IsCreated) VertexActive.Dispose();
             if (WasWelded.IsCreated) WasWelded.Dispose();
             if (Normal.IsCreated) Normal.Dispose();
@@ -424,6 +433,7 @@ namespace SHIKI.AvatarOptimization.Decimation
             if (!Quantized.IsCreated) Quantized = new NativeArray<int3>(1, allocator);
 
             if (!PoseQuadric.IsCreated) PoseQuadric = new NativeArray<double4x4>(1, allocator);
+            if (!VertexImportance.IsCreated) VertexImportance = new NativeArray<float>(1, allocator);
 
             if (!Position.IsCreated || !Quadric.IsCreated || !Head.IsCreated || !Next.IsCreated ||
                 !Triangle.IsCreated || !TriActive.IsCreated || !FaceNormal.IsCreated || !Submesh.IsCreated ||
@@ -753,6 +763,26 @@ namespace SHIKI.AvatarOptimization.Decimation
                     Quadric[v] = q;
                 }
             }
+            if (HasVertexImportance && VertexImportance.IsCreated && VertexImportance.Length >= VertexCount)
+            {
+                for (int v = 0; v < VertexCount; v++)
+                {
+                    double imp = math.max(1.0, (double)VertexImportance[v]);
+                    if (imp <= 1.0 + 1e-6) continue;
+                    double4x4 q = Quadric[v];
+                    q.c0 *= imp;
+                    q.c1 *= imp;
+                    q.c2 *= imp;
+                    q.c3 *= imp;
+                    Quadric[v] = q;
+                }
+            }
+        }
+
+        public double GetEdgeImportance(int a, int b)
+        {
+            if (!HasVertexImportance || !VertexImportance.IsCreated) return 1.0;
+            return math.max(1.0, math.max((double)VertexImportance[a], (double)VertexImportance[b]));
         }
 
         private void AddPlaneQuadric(int v, double3 n, double d, double weight)
@@ -951,15 +981,59 @@ namespace SHIKI.AvatarOptimization.Decimation
         public const int RejectFlip = 1;
         public const int RejectNormalDot = 2;
         public const int RejectSliver = 3;
+        public const int RejectUvFoldover = 4;
 
         /// <summary>
-        /// Flip / normal-dot / sliver validation of collapse (a,b) at position p. Both endpoint
-        /// fans are checked; faces containing both endpoints are omitted because they disappear.
+        /// Flip / normal-dot / sliver / UV-foldover validation of collapse (a,b) at position p.
+        /// Both endpoint fans are checked; faces containing both endpoints are omitted because
+        /// they disappear.
         /// </summary>
         public int ValidateMerge(int a, int b, double3 p)
         {
             int result = ValidateFan(a, a, b, p);
-            return result != RejectNone ? result : ValidateFan(b, a, b, p);
+            if (result != RejectNone) return result;
+            result = ValidateFan(b, a, b, p);
+            if (result != RejectNone) return result;
+            if (P.PreventUvFoldover && UvDimension[0] >= 2 && Uv0.IsCreated && RelaxationStage < 2)
+            {
+                double3 pa = Position[a];
+                double3 pb = Position[b];
+                double3 axis = pa - pb;
+                double axisLenSq = math.lengthsq(axis);
+                double t = axisLenSq > 1e-24 ? math.clamp(math.dot(p - pb, axis) / axisLenSq, 0.0, 1.0) : 1.0;
+                double2 candUv = math.lerp((double2)Uv0[b].xy, (double2)Uv0[a].xy, t);
+                result = ValidateUvFoldoverFan(a, a, b, candUv);
+                if (result != RejectNone) return result;
+                result = ValidateUvFoldoverFan(b, a, b, candUv);
+            }
+            return result;
+        }
+
+        private int ValidateUvFoldoverFan(int vertex, int a, int b, double2 candUv)
+        {
+            for (int node = Head[vertex]; node >= 0; node = Next[node])
+            {
+                int t = node / 3;
+                if (TriActive[t] == 0) continue;
+                int3 tri = Triangle[t];
+                bool hasA = tri.x == a || tri.y == a || tri.z == a;
+                bool hasB = tri.x == b || tri.y == b || tri.z == b;
+                if (!hasA && !hasB) continue;
+                if (hasA && hasB) continue;
+
+                double2 u0 = (double2)Uv0[tri.x].xy;
+                double2 u1 = (double2)Uv0[tri.y].xy;
+                double2 u2 = (double2)Uv0[tri.z].xy;
+                double areaBefore = (u1.x - u0.x) * (u2.y - u0.y) - (u1.y - u0.y) * (u2.x - u0.x);
+                if (math.abs(areaBefore) <= 1e-10) continue;
+
+                double2 n0 = (tri.x == a || tri.x == b) ? candUv : u0;
+                double2 n1 = (tri.y == a || tri.y == b) ? candUv : u1;
+                double2 n2 = (tri.z == a || tri.z == b) ? candUv : u2;
+                double areaAfter = (n1.x - n0.x) * (n2.y - n0.y) - (n1.y - n0.y) * (n2.x - n0.x);
+                if (areaBefore * areaAfter <= 0.0) return RejectUvFoldover;
+            }
+            return RejectNone;
         }
 
         private int ValidateFan(int vertex, int a, int b, double3 p)

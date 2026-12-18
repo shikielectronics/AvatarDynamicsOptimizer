@@ -234,11 +234,16 @@ namespace SHIKI.ADO.Editor
                             int explicitTarget = (int)Math.Min(int.MaxValue,
                                 Math.Max(1L, Math.Max((long)budget.triangles, triangleSafetyFloor)));
                             profile.reducePolygons = true;
+                            profile.decimatePolygons = true;
+                            profile.appearanceAwareReduction = false;
                             profile.removeCoveredFaces = true;
                             profile.checkCoveredFacesInPoses = true;
                             profile.decimateRatio = ratio;
                             profile.decimateTargetTriangles = explicitTarget;
                             profile.decimateAutoAdjust = true;
+                            // Rank limits must actually be reached: relax the face/shape
+                            // protections that otherwise leave the plan above budget.
+                            profile.decimatePerformancePriority = true;
                             AddApplied(result, "PoseCheckedOcclusion");
                             AddApplied(result, "MeshDecimation");
                             triangleGraphScan = AvatarReferenceGraph.CreateBuild(avatar,
@@ -267,11 +272,16 @@ namespace SHIKI.ADO.Editor
                         // protected, unreadable and user-locked renderers instead of a raw ratio.
                         var planningConfig = AdoRunner.ToCoreConfig(profile);
                         var externallyFixed = new HashSet<string>(StringComparer.Ordinal);
-                        foreach (var renderer in avatar.GetComponentsInChildren<Renderer>(true))
+                        // Performance priority replaces the reference-graph hard protection with
+                        // soft per-vertex importance, exactly like ExecuteAbsoluteTarget.
+                        if (!planningConfig.decimateUseSoftFaceProtection)
                         {
-                            if (!renderer || !renderer.enabled || !renderer.gameObject.activeInHierarchy) continue;
-                            if (graph.IsProtected(renderer, ProtectionScope.MeshGeometry))
-                                externallyFixed.Add(HierarchyId.Of(avatar.transform, renderer.transform));
+                            foreach (var renderer in avatar.GetComponentsInChildren<Renderer>(true))
+                            {
+                                if (!renderer || !renderer.enabled || !renderer.gameObject.activeInHierarchy) continue;
+                                if (graph.IsProtected(renderer, ProtectionScope.MeshGeometry))
+                                    externallyFixed.Add(HierarchyId.Of(avatar.transform, renderer.transform));
+                            }
                         }
                         var plan = DecimateTargetPlanner.Calculate(avatar, planningConfig, true,
                             externallyFixed, true);
@@ -441,6 +451,7 @@ namespace SHIKI.ADO.Editor
             profile.reducePolygons = false;
             profile.decimateRatio = 1f;
             profile.decimateAutoAdjust = false;
+            profile.decimatePerformancePriority = false;
             profile.trimUnusedSkinBones = false;
             profile.boneMergeMode = 0;
             profile.boneRemainingRatio = 1f;

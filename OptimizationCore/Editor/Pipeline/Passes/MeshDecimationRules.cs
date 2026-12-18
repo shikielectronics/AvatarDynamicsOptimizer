@@ -15,13 +15,25 @@ namespace SHIKI.AvatarOptimization.Pipeline.Passes
 
     internal static class MeshDecimationRules
     {
-        internal const int AppearanceMinimumTargetTriangles = 1000;
-
         internal static bool IsAppearanceMode(OptimizationConfig config) =>
             config != null && config.reducePolygons && config.appearanceAwareReduction && !config.decimatePolygons;
 
         internal static bool IsRatioMode(OptimizationConfig config) =>
             config != null && config.reducePolygons && config.decimatePolygons;
+
+        public static bool IsPerformancePriority(OptimizationConfig config) =>
+            config != null && config.decimateUseSoftFaceProtection &&
+            config.decimateAllowAdaptiveRelaxation && config.decimateRelaxBlendShapeThreshold &&
+            config.decimateSkipCoarseBoundaryDriftReject;
+
+        public static void SetPerformancePriority(OptimizationConfig config, bool on)
+        {
+            if (config == null) return;
+            config.decimateUseSoftFaceProtection = on;
+            config.decimateAllowAdaptiveRelaxation = on;
+            config.decimateRelaxBlendShapeThreshold = on;
+            config.decimateSkipCoarseBoundaryDriftReject = on;
+        }
 
         internal static bool ShouldExecute(OptimizationConfig config)
         {
@@ -121,19 +133,37 @@ namespace SHIKI.AvatarOptimization.Pipeline.Passes
             var config = context.Config;
             var protectedMeshes = new bool[renderers.Count];
             var importance = new float[renderers.Count];
+            var fixedTargets = new int[renderers.Count];
+            long fixedFull = 0;
+            long fixedTargetTotal = 0;
             for (int i = 0; i < renderers.Count; i++)
             {
                 var rule = config.FindRule(Id(root, renderers[i]));
                 protectedMeshes[i] = AppearanceMeshReducer.Protected(root, renderers[i], rule, config);
+                fixedTargets[i] = -1;
                 importance[i] = AppearanceMeshReducer.Importance(renderers[i]);
+                if (protectedMeshes[i] || rule == null || !rule.useTargetTriangles) continue;
+                var mesh = CoreAvatarAnalyzer.MeshOf(renderers[i]);
+                if (!mesh || counts[i] <= 1 ||
+                    DecimateMeshReducer.UnsupportedReason(mesh, renderers[i]) != null ||
+                    renderers[i].transform.localToWorldMatrix.determinant <= 0f) continue;
+                int pinned = (int)Math.Max(1L, Math.Min(counts[i], (long)rule.targetTriangles));
+                fixedTargets[i] = pinned;
+                fixedFull += counts[i];
+                fixedTargetTotal += pinned;
+                // The explicit target replaces this mesh's share; the rest still shares the budget.
+                protectedMeshes[i] = true;
             }
 
             int requested = config.appearanceTargetTriangles > 0
                 ? config.appearanceTargetTriangles
                 : config.decimateTargetTriangles;
-            requested = Mathf.Clamp(requested, AppearanceMinimumTargetTriangles,
-                Mathf.Max(AppearanceMinimumTargetTriangles, config.appearanceMaxTriangles));
-            int[] targets = AppearanceMeshReducer.Allocate(counts.ToArray(), protectedMeshes, importance, requested);
+            requested = Math.Max(1, requested);
+            long adjusted = Math.Max(1L, requested + (fixedFull - fixedTargetTotal));
+            int[] targets = AppearanceMeshReducer.Allocate(counts.ToArray(), protectedMeshes, importance,
+                (int)Math.Min(int.MaxValue, adjusted));
+            for (int i = 0; i < targets.Length; i++)
+                if (fixedTargets[i] >= 0) targets[i] = fixedTargets[i];
             for (int i = 0; i < renderers.Count; i++)
             {
                 var renderer = renderers[i];

@@ -356,6 +356,9 @@ namespace SHIKI.AvatarOptimization.Decimation
                         LastRemainingWithDeferred = contexts[index].LastRemainingWithDeferred,
                         HeapCompactThreshold = contexts[index].HeapCompactThreshold,
                         Stalled = 0,
+                        RelaxationStage = 0,
+                        MinNormalDot = contexts[index].P.MinNormalDot,
+                        MinQuality = contexts[index].P.MinQuality,
                         Counters = contexts[index].Counters
                     };
                     scalars[index] = container;

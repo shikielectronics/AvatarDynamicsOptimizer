@@ -30,6 +30,12 @@ namespace SHIKI.AvatarOptimization.Decimation
     public sealed class DecimationOptions
     {
         public bool[] VertexLocks;
+        /// <summary>
+        /// Optional per-vertex soft importance multipliers (&gt;= 1). Scales the vertex quadric and
+        /// collapse cost so high-importance regions (face, eyes, expressions) are preserved first
+        /// and only gently simplified when aggressive triangle budgets mathematically require it.
+        /// </summary>
+        public float[] VertexImportanceWeights;
         public bool LockBoundaryVertices;
         public bool LockBoneBorders;
         public bool EnableSmartLink = true;
@@ -39,6 +45,28 @@ namespace SHIKI.AvatarOptimization.Decimation
         /// with identical (position, t), and rejects unmatched/junction seam tears.
         /// </summary>
         public bool SeamSafeCollapse = true;
+        /// <summary>
+        /// Interpolates UV0-UV7 independently via 3D barycentric coordinates on the best incident
+        /// triangle when the optimal placement lies off the collapsed edge, while keeping normals
+        /// and tangents linearly interpolated to avoid shading distortion.
+        /// </summary>
+        public bool UseBarycentricUvInterpolation = true;
+        /// <summary>
+        /// Rejects edge collapses that would invert the 2D UV0 signed area of any surviving
+        /// incident triangle (prevents UV foldover and texture tearing).
+        /// </summary>
+        public bool PreventUvFoldover = true;
+        /// <summary>
+        /// Unit-free weight for UV-to-3D density / stretch distortion penalty (Hoppe 1999 /
+        /// Garland-Heckbert 1998 attribute-preserving QEM).
+        /// </summary>
+        public float UvStretchWeight = 0.08f;
+        /// <summary>
+        /// When enabled and the heap exhausts above TargetTriangles, progressively relaxes
+        /// normal-dot and sliver thresholds in up to 2 stages while preserving SeamSafeCollapse
+        /// and degenerate-face rejection, enabling deep targets (e.g. Android 15k/20k).
+        /// </summary>
+        public bool AllowAdaptiveRelaxation;
         public int MaxBoneInfluences = 4;
 
         /// <summary>Phase 4 quality preset. Fast keeps the existing ENG3 path unchanged.</summary>
@@ -173,6 +201,7 @@ namespace SHIKI.AvatarOptimization.Decimation
         public int RejectedFlip { get; internal set; }
         public int RejectedNormalDot { get; internal set; }
         public int RejectedSliver { get; internal set; }
+        public int RejectedUvFoldover { get; internal set; }
         public int RejectedInvalidPlacement { get; internal set; }
         public int RejectedNoPlacement { get; internal set; }
         public int RejectedPairedPlacement { get; internal set; }
@@ -206,6 +235,7 @@ namespace SHIKI.AvatarOptimization.Decimation
             RejectedFlip = source.RejectedFlip;
             RejectedNormalDot = source.RejectedNormalDot;
             RejectedSliver = source.RejectedSliver;
+            RejectedUvFoldover = source.RejectedUvFoldover;
             RejectedInvalidPlacement = source.RejectedInvalidPlacement;
             RejectedNoPlacement = source.RejectedNoPlacement;
             RejectedPairedPlacement = source.RejectedPairedPlacement;

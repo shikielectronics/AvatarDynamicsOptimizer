@@ -21,13 +21,34 @@ namespace SHIKI.AvatarOptimization.Pipeline.Passes
     internal sealed class SkinnedMeshMergePass : IOptimizationPass
     {
         public string Name => "SkinnedMeshMerge";
-        public bool ShouldExecute(OptimizationContext context) => context.Config.mergeSkinnedMeshes;
+        public bool ShouldExecute(OptimizationContext context) =>
+            context.Config.mergeSkinnedMeshes || context.Config.mergeStaticMeshesIntoSkinned;
 
         public void Execute(OptimizationContext context)
         {
-            var plan = new BindingRemapPlan();
-            SkinnedMeshMerger.Merge(context.WorkingRoot, context.ReferenceGraph, context.Config,
-                context.Report, context.CloneRegistry, plan);
+            if (context.Config.mergeStaticMeshesIntoSkinned)
+            {
+                StaticToSkinnedMeshConverter.ConvertAll(context.WorkingRoot, context.Config,
+                    context.ReferenceGraph, context.Report, context.CloneRegistry);
+            }
+            if (context.Config.mergeSkinnedMeshes)
+            {
+                var plan = new BindingRemapPlan();
+                SkinnedMeshMerger.Merge(context.WorkingRoot, context.ReferenceGraph, context.Config,
+                    context.Report, context.CloneRegistry, plan);
+            }
+        }
+    }
+
+    internal sealed class AnimatorOptimizePass : IOptimizationPass
+    {
+        public string Name => "AnimatorOptimize";
+        public bool ShouldExecute(OptimizationContext context) => context.Config.optimizeAnimators;
+
+        public void Execute(OptimizationContext context)
+        {
+            AnimatorControllerOptimizer.Optimize(context.WorkingRoot, context.Config,
+                context.Report, context.CloneRegistry);
         }
     }
 

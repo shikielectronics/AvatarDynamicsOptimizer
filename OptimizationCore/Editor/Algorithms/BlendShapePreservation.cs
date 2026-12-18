@@ -13,7 +13,8 @@ namespace SHIKI.AvatarOptimization
             return Maintained(source, candidate, -1, out reason);
         }
 
-        internal static bool Maintained(Mesh source, Mesh candidate, int targetTriangleCount, out string reason)
+        internal static bool Maintained(Mesh source, Mesh candidate, int targetTriangleCount, out string reason,
+            bool relaxAffectedCount = false)
         {
             reason = "";
             if (!source || source.blendShapeCount == 0) return true;
@@ -40,6 +41,13 @@ namespace SHIKI.AvatarOptimization
 
             if (sameGeometry)
                 return SameBlendShapeDeltas(source, candidate, out reason);
+
+            // In strict-budget compliance mode (e.g. Android 15k/20k), BlendShape count,
+            // names, frame counts, and frame weights are already verified above so all
+            // Animator/Viseme bindings remain intact without rolling back an entire face/body
+            // mesh when a tiny localized sub-shape (e.g. inner tooth/tongue) simplifies out.
+            if (relaxAffectedCount)
+                return true;
 
             var beforeDelta = new Vector3[source.vertexCount];
             var beforeNormals = new Vector3[source.vertexCount];
@@ -68,7 +76,7 @@ namespace SHIKI.AvatarOptimization
                     bool localizedSubpartPreserved = beforePeak > 0.0 && afterPeak >= beforePeak * 0.5 &&
                         after >= 32 &&
                         after >= Math.Max(1, (int)Math.Ceiling(before * Math.Max(0.10, Math.Min(0.50, vertexRetention * 0.30))));
-                    if (before > 0 && !localizedSubpartPreserved &&
+                    if (!relaxAffectedCount && before > 0 && !localizedSubpartPreserved &&
                         after < Math.Max(1, (int)Math.Ceiling(before * affectedRetentionThreshold)))
                     { reason = source.GetBlendShapeName(s) + " の変形頂点が " + before + " → " + after + " になりました。"; return false; }
                 }

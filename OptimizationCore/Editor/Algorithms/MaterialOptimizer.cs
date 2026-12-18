@@ -35,6 +35,26 @@ namespace SHIKI.AvatarOptimization.Algorithms
             new AtlasProfile("lilToon", new[] { "_MainTex", "_BumpMap", "_EmissionMap", "_ShadeTex", "_ShadowColorTex" });
         private static readonly AtlasProfile MToonProfile =
             new AtlasProfile("MToon", new[] { "_MainTex", "_BumpMap", "_EmissionMap" });
+        private static readonly AtlasProfile ToonStandardProfile =
+            new AtlasProfile("VRChat/Mobile/Toon Standard", new[]
+            {
+                "_MainTex", "_BumpMap", "_MetallicMap", "_GlossMap", "_MatcapMask", "_EmissionMap",
+                "_OcclusionMap", "_DetailMask", "_DetailAlbedoMap", "_DetailNormalMap", "_HueShiftMask",
+                "_ColorMask"
+            }, bakeMainColor: true, allowMaterial: ToonStandardAtlasMaterial);
+        private static readonly AtlasProfile ToonStandardOutlineProfile =
+            new AtlasProfile("VRChat/Mobile/Toon Standard (Outline)", new[]
+            {
+                "_MainTex", "_BumpMap", "_MetallicMap", "_GlossMap", "_MatcapMask", "_EmissionMap",
+                "_OcclusionMap", "_DetailMask", "_DetailAlbedoMap", "_DetailNormalMap", "_HueShiftMask",
+                "_OutlineMask", "_ColorMask"
+            }, bakeMainColor: true, allowMaterial: ToonStandardAtlasMaterial);
+        private static readonly AtlasProfile ParticleMultiplyProfile =
+            new AtlasProfile("VRChat/Mobile/Particles/Multiply", new[] { "_MainTex" });
+        private static readonly AtlasProfile ParticleAdditiveProfile =
+            new AtlasProfile("VRChat/Mobile/Particles/Additive", new[] { "_MainTex" });
+        private static readonly AtlasProfile ParticleAlphaBlendedProfile =
+            new AtlasProfile("VRChat/Mobile/Particles/Alpha Blended", new[] { "_MainTex" });
 
         public static MaterialOptimizationResult Optimize(GameObject root, OptimizationConfig config,
             AvatarReferenceGraph graph, OptimizationReport report, AssetCloneRegistry cloneRegistry,
@@ -47,14 +67,15 @@ namespace SHIKI.AvatarOptimization.Algorithms
             var result = new MaterialOptimizationResult();
             if (!config.optimizeMaterials) return result;
 
+            var policies = new MaterialPolicyResolver(config);
             var session = new MaterialSession(root);
             try
             {
                 if (config.mergeEquivalentMaterials)
-                    MergeEquivalent(root, session, graph, result, cloneRegistry, cancellationToken);
+                    MergeEquivalent(root, session, graph, policies, result, cloneRegistry, cancellationToken);
 
                 if (config.atlasCompatibleMaterials)
-                    BuildAtlases(root, session, config, graph, report, cloneRegistry, result, cancellationToken);
+                    BuildAtlases(root, session, config, graph, policies, report, cloneRegistry, result, cancellationToken);
             }
             finally
             {
@@ -64,7 +85,8 @@ namespace SHIKI.AvatarOptimization.Algorithms
         }
 
         private static void MergeEquivalent(GameObject root, MaterialSession session, AvatarReferenceGraph graph,
-            MaterialOptimizationResult result, AssetCloneRegistry cloneRegistry, CancellationToken token)
+            MaterialPolicyResolver policies, MaterialOptimizationResult result, AssetCloneRegistry cloneRegistry,
+            CancellationToken token)
         {
             var groups = new Dictionary<string, List<Material>>(StringComparer.Ordinal);
             foreach (var renderer in session.Renderers)
@@ -79,7 +101,8 @@ namespace SHIKI.AvatarOptimization.Algorithms
                     var material = materials[slot];
                     if (!material) continue;
                     if (graph != null && graph.IsProtected(material, ProtectionScope.Material)) continue;
-                    string key = BuildMaterialKey(material, null);
+                    if (policies.IsNever(material)) continue;
+                    string key = BuildMaterialKey(material, null, policies.GroupOf(material));
                     if (!groups.TryGetValue(key, out var list))
                     {
                         list = new List<Material>();
@@ -117,12 +140,12 @@ namespace SHIKI.AvatarOptimization.Algorithms
                         changed = true;
                     }
                 }
-                if (changed) CombineDuplicateSubmeshes(renderer, session, cloneRegistry, result);
+                if (changed) CombineDuplicateSubmeshes(renderer, session, policies, cloneRegistry, result);
             }
         }
 
         private static void CombineDuplicateSubmeshes(Renderer renderer, MaterialSession session,
-            AssetCloneRegistry cloneRegistry, MaterialOptimizationResult result)
+            MaterialPolicyResolver policies, AssetCloneRegistry cloneRegistry, MaterialOptimizationResult result)
         {
             var mesh = CoreAvatarAnalyzer.MeshOf(renderer);
             if (!mesh || !mesh.isReadable) return;
@@ -133,7 +156,8 @@ namespace SHIKI.AvatarOptimization.Algorithms
             for (int slot = 0; slot < limit; slot++)
             {
                 var material = materials[slot];
-                int index = uniqueMaterials.IndexOf(material);
+                bool never = material && policies.IsNever(material);
+                int index = never ? -1 : uniqueMaterials.IndexOf(material);
                 if (index < 0)
                 {
                     index = uniqueMaterials.Count;
@@ -159,11 +183,13 @@ namespace SHIKI.AvatarOptimization.Algorithms
         }
 
         private static void BuildAtlases(GameObject root, MaterialSession session, OptimizationConfig config,
-            AvatarReferenceGraph graph, OptimizationReport report, AssetCloneRegistry cloneRegistry,
-            MaterialOptimizationResult result, CancellationToken token)
+            AvatarReferenceGraph graph, MaterialPolicyResolver policies, OptimizationReport report,
+            AssetCloneRegistry cloneRegistry, MaterialOptimizationResult result, CancellationToken token)
         {
             var atlasGroups = new Dictionary<string, AtlasGroup>(StringComparer.Ordinal);
             var unknownShaders = new HashSet<string>(StringComparer.Ordinal);
+            var reportedSkips = new HashSet<Material>();
+            var forcedGroups = new Dictionary<string, ForcedGroupState>(StringComparer.Ordinal);
 
             foreach (var renderer in session.Renderers)
             {
@@ -179,6 +205,18 @@ namespace SHIKI.AvatarOptimization.Algorithms
                     var material = materials[slot];
                     if (!material) continue;
                     if (graph != null && graph.IsProtected(material, ProtectionScope.Material)) continue;
+                    if (policies.IsNever(material))
+                    {
+                        if (reportedSkips.Add(material))
+                        {
+                            string reason = "Material is marked Never for merging: " + material.name;
+                            result.SkipReasons.Add(reason);
+                            report?.Add(OptimizationSeverity.Info, "ATLAS_SKIP_NEVER",
+                                material.name, reason);
+                        }
+                        continue;
+                    }
+
                     var profile = ResolveProfile(material.shader);
                     if (profile == null)
                     {
@@ -192,13 +230,36 @@ namespace SHIKI.AvatarOptimization.Algorithms
                         continue;
                     }
 
+                    string groupId = policies.GroupOf(material);
+                    if (!string.IsNullOrEmpty(groupId))
+                    {
+                        if (!forcedGroups.TryGetValue(groupId, out var forced))
+                        {
+                            forced = new ForcedGroupState();
+                            forcedGroups[groupId] = forced;
+                        }
+                        if (!forced.Materials.Contains(material)) forced.Materials.Add(material);
+                    }
+
+                    if (profile.AllowMaterial != null && !profile.AllowMaterial(material))
+                    {
+                        string reason = "Material uses non-UV0 texture channels: " + material.name;
+                        if (reportedSkips.Add(material))
+                        {
+                            result.SkipReasons.Add(reason);
+                            report?.Add(OptimizationSeverity.Info, "ATLAS_SKIP_UV_CHANNEL",
+                                material.name, reason);
+                        }
+                        continue;
+                    }
+
                     var textures = GetAtlasTextures(material, profile);
                     if (textures.Count == 0) continue;
                     if (!HasUniformAtlasShape(textures)) continue;
                     if (!HasDefaultTilingForAll(material, textures)) continue;
                     if (!TryGetUnitUvBounds(mesh, slot, out _)) continue;
 
-                    string key = BuildAtlasGroupKey(material, profile, textures);
+                    string key = BuildAtlasGroupKey(material, profile, textures, groupId);
                     bool isNew = !atlasGroups.TryGetValue(key, out var group);
                     if (isNew)
                     {
@@ -242,6 +303,8 @@ namespace SHIKI.AvatarOptimization.Algorithms
                     atlasMaterial.SetTextureScale(group.Profile.Slots[i], Vector2.one);
                     atlasMaterial.SetTextureOffset(group.Profile.Slots[i], Vector2.zero);
                 }
+                if (group.Profile.BakeMainColor && atlasMaterial.HasProperty("_Color"))
+                    atlasMaterial.SetColor("_Color", Color.white);
                 cloneRegistry.RegisterClone(group.Materials[0], atlasMaterial);
                 result.AtlasGroups++;
                 result.AtlasMaterials += group.Materials.Count;
@@ -273,8 +336,51 @@ namespace SHIKI.AvatarOptimization.Algorithms
                 {
                     var applied = pair.Key.sharedMaterials;
                     session.ReplaceMaterials(pair.Key, applied);
-                    CombineDuplicateSubmeshes(pair.Key, session, cloneRegistry, result);
+                    CombineDuplicateSubmeshes(pair.Key, session, policies, cloneRegistry, result);
                 }
+            }
+            ReportForcedGroupOutcomes(forcedGroups, atlasGroups, report, result);
+        }
+
+        private static void ReportForcedGroupOutcomes(Dictionary<string, ForcedGroupState> forcedGroups,
+            Dictionary<string, AtlasGroup> atlasGroups, OptimizationReport report, MaterialOptimizationResult result)
+        {
+            if (forcedGroups.Count == 0) return;
+            var placedKeys = new Dictionary<Material, string>();
+            foreach (var pair in atlasGroups)
+                foreach (var material in pair.Value.Materials)
+                    placedKeys[material] = pair.Key;
+
+            foreach (var pair in forcedGroups)
+            {
+                var state = pair.Value;
+                if (state.Materials.Count < 2) continue;
+                var shaders = new HashSet<string>(StringComparer.Ordinal);
+                var keys = new HashSet<string>(StringComparer.Ordinal);
+                int placed = 0;
+                foreach (var material in state.Materials)
+                {
+                    shaders.Add(material && material.shader ? material.shader.name : "null");
+                    if (placedKeys.TryGetValue(material, out string key))
+                    {
+                        keys.Add(key);
+                        placed++;
+                    }
+                }
+
+                string reason = null;
+                if (shaders.Count > 1)
+                    reason = "Material group '" + pair.Key + "' cannot be merged because its shaders differ: " +
+                             string.Join(", ", shaders);
+                else if (placed < state.Materials.Count)
+                    reason = "Material group '" + pair.Key + "' was only partly atlased (" + placed + "/" +
+                             state.Materials.Count + " materials); incompatible textures, tiling, UVs, packing or material properties stayed separate.";
+                else if (keys.Count > 1)
+                    reason = "Material group '" + pair.Key + "' produced " + keys.Count +
+                             " atlas groups because the non-texture material properties differ.";
+                if (reason == null) continue;
+                result.SkipReasons.Add(reason);
+                report?.Add(OptimizationSeverity.Info, "ATLAS_GROUP_INCOMPATIBLE", pair.Key, reason);
             }
         }
 
@@ -320,6 +426,7 @@ namespace SHIKI.AvatarOptimization.Algorithms
                 sourceTextures[slot] = source;
             }
 
+            int mainSlot = Array.IndexOf(group.Profile.Slots, "_MainTex");
             for (int materialIndex = 0; materialIndex < group.Materials.Count; materialIndex++)
             {
                 Texture2D[] textures = group.AtlasTextures[materialIndex];
@@ -333,6 +440,8 @@ namespace SHIKI.AvatarOptimization.Algorithms
                         return null;
                     Color32[] pixels = ReadPixels(source);
                     if (pixels == null || pixels.Length != source.width * source.height) return null;
+                    if (group.Profile.BakeMainColor && slot == mainSlot && group.Materials[materialIndex])
+                        MultiplyPixels(pixels, group.Materials[materialIndex].GetColor("_Color"));
                     atlas.SetPixels32(placement.x, placement.y, placement.width, placement.height, pixels);
                 }
             }
@@ -361,6 +470,23 @@ namespace SHIKI.AvatarOptimization.Algorithms
                 uvs[index] = uv;
             }
             mesh.SetUVs(0, uvs);
+        }
+
+        private static void MultiplyPixels(Color32[] pixels, Color color)
+        {
+            float r = Mathf.Clamp01(color.r);
+            float g = Mathf.Clamp01(color.g);
+            float b = Mathf.Clamp01(color.b);
+            float a = Mathf.Clamp01(color.a);
+            for (int i = 0; i < pixels.Length; i++)
+            {
+                Color32 pixel = pixels[i];
+                pixel.r = (byte)Mathf.Clamp(Mathf.RoundToInt(pixel.r * r), 0, 255);
+                pixel.g = (byte)Mathf.Clamp(Mathf.RoundToInt(pixel.g * g), 0, 255);
+                pixel.b = (byte)Mathf.Clamp(Mathf.RoundToInt(pixel.b * b), 0, 255);
+                pixel.a = (byte)Mathf.Clamp(Mathf.RoundToInt(pixel.a * a), 0, 255);
+                pixels[i] = pixel;
+            }
         }
 
         private static bool TryGetUnitUvBounds(Mesh mesh, int submesh, out Rect bounds)
@@ -433,10 +559,14 @@ namespace SHIKI.AvatarOptimization.Algorithms
         }
 
         private static string BuildAtlasGroupKey(Material material, AtlasProfile profile,
-            List<Texture2D> textures)
+            List<Texture2D> textures, string groupId)
         {
             var ignored = new HashSet<string>(profile.Slots, StringComparer.Ordinal);
-            var builder = new StringBuilder(BuildMaterialKey(material, ignored));
+            if (profile.BakeMainColor && material.HasProperty("_MainTex") && material.GetTexture("_MainTex"))
+                ignored.Add("_Color");
+            var builder = new StringBuilder();
+            if (!string.IsNullOrEmpty(groupId)) builder.Append("group:").Append(groupId).Append('|');
+            builder.Append(BuildMaterialKey(material, ignored));
             builder.Append("|atlas:");
             for (int i = 0; i < profile.Slots.Length; i++)
             {
@@ -456,9 +586,11 @@ namespace SHIKI.AvatarOptimization.Algorithms
             return builder.ToString();
         }
 
-        private static string BuildMaterialKey(Material material, ISet<string> ignoredTextureProperties)
+        private static string BuildMaterialKey(Material material, ISet<string> ignoredProperties,
+            string groupId = null)
         {
             var builder = new StringBuilder(256);
+            if (!string.IsNullOrEmpty(groupId)) builder.Append("group:").Append(groupId).Append('|');
             Shader shader = material.shader;
             builder.Append(shader ? shader.name : "null").Append('|');
             builder.Append(material.renderQueue).Append('|');
@@ -472,6 +604,8 @@ namespace SHIKI.AvatarOptimization.Algorithms
                 for (int i = 0; i < propertyCount; i++)
                 {
                     string name = shader.GetPropertyName(i);
+                    if (ignoredProperties != null && ignoredProperties.Contains(name))
+                        continue;
                     ShaderPropertyType type = shader.GetPropertyType(i);
                     builder.Append(name).Append(':').Append((int)type).Append('=');
                     switch (type)
@@ -490,11 +624,6 @@ namespace SHIKI.AvatarOptimization.Algorithms
                             builder.Append(material.GetInt(name).ToString(CultureInfo.InvariantCulture));
                             break;
                         case ShaderPropertyType.Texture:
-                            if (ignoredTextureProperties != null && ignoredTextureProperties.Contains(name))
-                            {
-                                builder.Append("atlas");
-                                break;
-                            }
                             var texture = material.GetTexture(name);
                             builder.Append(texture ? texture.GetInstanceID().ToString(CultureInfo.InvariantCulture) : "0");
                             Vector2 scale = material.GetTextureScale(name);
@@ -527,10 +656,28 @@ namespace SHIKI.AvatarOptimization.Algorithms
                 .Append(value.w.ToString("R", CultureInfo.InvariantCulture));
         }
 
+        private static bool ToonStandardAtlasMaterial(Material material)
+        {
+            if (!material) return false;
+            if (material.HasProperty("_EmissionUV") && material.GetInt("_EmissionUV") != 0) return false;
+            if (material.HasProperty("_DetailUV") && material.GetInt("_DetailUV") != 0) return false;
+            return true;
+        }
+
         private static AtlasProfile ResolveProfile(Shader shader)
         {
             if (!shader) return null;
             string name = shader.name;
+            if (name == "VRChat/Mobile/Toon Standard")
+                return ToonStandardProfile;
+            if (name == "VRChat/Mobile/Toon Standard (Outline)")
+                return ToonStandardOutlineProfile;
+            if (name == "VRChat/Mobile/Particles/Multiply")
+                return ParticleMultiplyProfile;
+            if (name == "VRChat/Mobile/Particles/Additive")
+                return ParticleAdditiveProfile;
+            if (name == "VRChat/Mobile/Particles/Alpha Blended")
+                return ParticleAlphaBlendedProfile;
             if (name == "Standard" || name.StartsWith("Standard ", StringComparison.Ordinal))
                 return StandardProfile;
             if (name.IndexOf("lilToon", StringComparison.OrdinalIgnoreCase) >= 0)
@@ -584,11 +731,89 @@ namespace SHIKI.AvatarOptimization.Algorithms
         {
             public readonly string Name;
             public readonly string[] Slots;
+            public readonly bool BakeMainColor;
+            public readonly Func<Material, bool> AllowMaterial;
 
-            public AtlasProfile(string name, string[] slots)
+            public AtlasProfile(string name, string[] slots, bool bakeMainColor = false,
+                Func<Material, bool> allowMaterial = null)
             {
                 Name = name;
                 Slots = slots;
+                BakeMainColor = bakeMainColor;
+                AllowMaterial = allowMaterial;
+            }
+        }
+
+        private sealed class ForcedGroupState
+        {
+            public readonly List<Material> Materials = new List<Material>();
+        }
+
+        private sealed class MaterialPolicyResolver
+        {
+            private readonly OptimizationConfig config;
+            private readonly Dictionary<Material, MaterialMergeRule> cache =
+                new Dictionary<Material, MaterialMergeRule>();
+
+            public MaterialPolicyResolver(OptimizationConfig config)
+            {
+                this.config = config ?? new OptimizationConfig();
+            }
+
+            public bool IsNever(Material material) => Resolve(material)?.policy == MaterialMergePolicy.Never;
+
+            public string GroupOf(Material material)
+            {
+                var rule = Resolve(material);
+                if (rule == null || rule.policy != MaterialMergePolicy.GroupWith) return "";
+                return string.IsNullOrEmpty(rule.groupId) ? "__default_group__" : rule.groupId;
+            }
+
+            private MaterialMergeRule Resolve(Material material)
+            {
+                if (!material) return null;
+                if (cache.TryGetValue(material, out var cached)) return cached;
+                MaterialMergeRule resolved = null;
+                if (config.excludeFromMerge != null && config.excludeFromMerge(material))
+                {
+                    resolved = new MaterialMergeRule { policy = MaterialMergePolicy.Never };
+                }
+                else if (config.materialMergeRules != null && config.materialMergeRules.Count > 0)
+                {
+                    string path = UnityEditor.AssetDatabase.GetAssetPath(material);
+                    string guid = string.IsNullOrEmpty(path)
+                        ? ""
+                        : UnityEditor.AssetDatabase.AssetPathToGUID(path);
+                    foreach (var rule in config.materialMergeRules)
+                    {
+                        if (rule == null) continue;
+                        if (rule.material && rule.material == material)
+                        {
+                            resolved = rule;
+                            break;
+                        }
+                        if (!string.IsNullOrEmpty(rule.materialGuid) && rule.materialGuid == guid)
+                        {
+                            resolved = rule;
+                            break;
+                        }
+                        if (!string.IsNullOrEmpty(rule.materialPath) &&
+                            string.Equals(rule.materialPath, path, StringComparison.OrdinalIgnoreCase))
+                        {
+                            resolved = rule;
+                            break;
+                        }
+                        if (string.IsNullOrEmpty(rule.materialGuid) && string.IsNullOrEmpty(rule.materialPath) &&
+                            !string.IsNullOrEmpty(rule.materialName) &&
+                            string.Equals(rule.materialName, material.name, StringComparison.Ordinal))
+                        {
+                            resolved = rule;
+                            break;
+                        }
+                    }
+                }
+                cache[material] = resolved;
+                return resolved;
             }
         }
 

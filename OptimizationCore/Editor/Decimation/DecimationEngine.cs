@@ -204,6 +204,9 @@ namespace SHIKI.AvatarOptimization.Decimation
                                 LastRemainingWithDeferred = contexts[i].LastRemainingWithDeferred,
                                 HeapCompactThreshold = contexts[i].HeapCompactThreshold,
                                 Stalled = 0,
+                                RelaxationStage = 0,
+                                MinNormalDot = contexts[i].P.MinNormalDot,
+                                MinQuality = contexts[i].P.MinQuality,
                                 Counters = contexts[i].Counters
                             };
                             scalarsArr[i] = scalars;
@@ -391,6 +394,9 @@ namespace SHIKI.AvatarOptimization.Decimation
                     LastRemainingWithDeferred = context.LastRemainingWithDeferred,
                     HeapCompactThreshold = context.HeapCompactThreshold,
                     Stalled = 0,
+                    RelaxationStage = 0,
+                    MinNormalDot = context.P.MinNormalDot,
+                    MinQuality = context.P.MinQuality,
                     Counters = context.Counters
                 };
                 scalars[0] = initial;
@@ -533,6 +539,16 @@ namespace SHIKI.AvatarOptimization.Decimation
             if (options.VertexLocks != null)
                 for (int i = 0; i < vertexCount && i < options.VertexLocks.Length; i++)
                     context.Locked[i] = options.VertexLocks[i] ? 1 : 0;
+            if (options.VertexImportanceWeights != null && options.VertexImportanceWeights.Length > 0)
+            {
+                context.VertexImportance = new NativeArray<float>(vertexCount, allocator);
+                for (int i = 0; i < vertexCount; i++)
+                {
+                    float w = i < options.VertexImportanceWeights.Length ? options.VertexImportanceWeights[i] : 1f;
+                    context.VertexImportance[i] = IsFinite(w) && w > 1f ? w : 1f;
+                }
+                context.HasVertexImportance = true;
+            }
 
             // Triangles: flat int3 + per-corner linked lists.
             int cursor = 0;
@@ -1041,7 +1057,11 @@ namespace SHIKI.AvatarOptimization.Decimation
                 QualityMode = (int)options.QualityMode,
                 SkinWeightMul = Math.Min((double)options.SkinWeightErrorWeight, 1.0),
                 BlendShapeMul = Math.Min((double)options.BlendShapeErrorWeight, 1.0),
-                PoseAwareMul = Math.Min((double)options.PoseAwareWeight, 1.0)
+                PoseAwareMul = Math.Min((double)options.PoseAwareWeight, 1.0),
+                UseBarycentricUv = options.UseBarycentricUvInterpolation,
+                PreventUvFoldover = options.PreventUvFoldover,
+                UvStretchMul = Math.Min((double)Math.Max(0f, options.UvStretchWeight), 1.0),
+                AllowAdaptiveRelaxation = options.AllowAdaptiveRelaxation
             };
         }
 

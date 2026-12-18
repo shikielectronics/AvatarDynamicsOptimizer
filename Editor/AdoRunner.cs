@@ -5,6 +5,7 @@ using System.Threading;
 using SHIKI.ADO;
 using SHIKI.AvatarOptimization;
 using SHIKI.AvatarOptimization.Pipeline;
+using SHIKI.AvatarOptimization.Pipeline.Passes;
 using UnityEngine;
 
 namespace SHIKI.ADO.Editor
@@ -20,7 +21,7 @@ namespace SHIKI.ADO.Editor
         public static OptimizationConfig ToCoreConfig(AdoProfileData profile)
         {
             profile ??= new AdoProfileData();
-            return new OptimizationConfig
+            var config = new OptimizationConfig
             {
                 reducePolygons = profile.reducePolygons,
                 decimatePolygons = profile.decimatePolygons,
@@ -83,6 +84,8 @@ namespace SHIKI.ADO.Editor
                 atlasCompatibleMaterials = profile.atlasCompatibleMaterials,
                 atlasMaxSize = profile.atlasMaxSize,
                 atlasPadding = profile.atlasPadding,
+                materialMergeRules = profile.materialMergeRules?.Where(rule => rule != null)
+                    .Select(ToCoreMaterialRule).ToList() ?? new List<MaterialMergeRule>(),
                 conservativeReferenceProtection = profile.conservativeReferenceProtection,
                 meshRules = profile.meshRules?.Where(rule => rule != null).Select(ToCoreRule).ToList()
                     ?? new List<MeshOptimizationRule>(),
@@ -90,6 +93,11 @@ namespace SHIKI.ADO.Editor
                 disabledPhysBoneIds = Copy(profile.disabledPhysBoneIds),
                 outputFolder = string.IsNullOrEmpty(profile.outputFolder) ? "Assets/ADO_Generated" : profile.outputFolder
             };
+            if (profile.decimatePerformancePriority)
+                MeshDecimationRules.SetPerformancePriority(config, true);
+            if (profile.decimatePerformancePriority && profile.reducePolygons && profile.decimatePolygons)
+                config.decimateAutoAdjust = true;
+            return config;
         }
 
         public static MeshOptimizationRule ToCoreRule(AdoMeshRule rule)
@@ -120,6 +128,19 @@ namespace SHIKI.ADO.Editor
                         bounds = box.bounds
                     }).ToList() ?? new List<RemovalBoxRule>(),
                 protectBlendShapes = rule.protectBlendShapes
+            };
+        }
+
+        public static MaterialMergeRule ToCoreMaterialRule(AdoMaterialRule rule)
+        {
+            if (rule == null) return null;
+            return new MaterialMergeRule
+            {
+                materialGuid = rule.materialGuid ?? "",
+                materialPath = rule.materialPath ?? "",
+                materialName = rule.materialName ?? "",
+                policy = (MaterialMergePolicy)Mathf.Clamp(rule.policy, 0, 2),
+                groupId = rule.groupId ?? ""
             };
         }
 

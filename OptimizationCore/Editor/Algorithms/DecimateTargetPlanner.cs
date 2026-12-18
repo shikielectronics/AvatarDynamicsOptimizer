@@ -156,7 +156,7 @@ namespace SHIKI.AvatarOptimization
                                  allowWeightlessSkinPalette &&
                                  SupportedForPlanning(row.mesh, row.renderer, out unsupportedReason);
                 bool eligible = selected && !protectedMesh && supported && count > 1;
-                bool[] locks = eligible
+                bool[] locks = eligible && !options.decimateUseSoftFaceProtection
                     ? ReductionRegionProtection.BuildVertexLocks(avatar, row.renderer, row.mesh)
                     : null;
                 int minimum = eligible
@@ -184,12 +184,16 @@ namespace SHIKI.AvatarOptimization
                 }
                 else if (eligible)
                 {
+                    float imp = EstimateErrorImportance(row.mesh);
+                    if (options.decimateUseSoftFaceProtection &&
+                        ReductionRegionProtection.HasFaceExpressionShapes(row.mesh))
+                        imp *= 2.0f;
                     free.Add(new AllocationRow
                     {
                         id = row.id,
                         count = count,
                         minimum = Math.Max(1, minimum),
-                        importance = EstimateErrorImportance(row.mesh)
+                        importance = imp
                     });
                     plan.adjustable.Add(row.id);
                 }

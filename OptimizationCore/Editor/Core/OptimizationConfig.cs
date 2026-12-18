@@ -45,6 +45,17 @@ namespace SHIKI.AvatarOptimization
     }
 
     [Serializable]
+    public sealed class MaterialMergeRule
+    {
+        public string materialGuid = "";
+        public string materialPath = "";
+        public string materialName = "";
+        public MaterialMergePolicy policy = MaterialMergePolicy.Auto;
+        public string groupId = "";
+        [NonSerialized] public Material material;
+    }
+
+    [Serializable]
     public sealed class OptimizationConfig
     {
         public bool reducePolygons;
@@ -80,7 +91,9 @@ namespace SHIKI.AvatarOptimization
         public bool removeZeroDeltaBlendShapes = true;
         public bool mergeEquivalentBlendShapes = true;
         public bool mergeSkinnedMeshes;
+        public bool mergeStaticMeshesIntoSkinned;
         public float smrMergeMaxBoundsVolumeRatio = 3.0f;
+        public bool optimizeAnimators;
         public bool optimizePhysBones;
         public bool mergeCompatiblePhysBones = true;
         public PhysBoneMergeMode physBoneMergeMode = PhysBoneMergeMode.LegacySingleGroup;
@@ -105,6 +118,10 @@ namespace SHIKI.AvatarOptimization
 
         // Phase 4 (all opt-in; existing behaviour is unchanged while these stay at their defaults).
         public DecimationQualityMode decimationQualityMode = DecimationQualityMode.Fast;
+        public bool decimateUseSoftFaceProtection;
+        public bool decimateAllowAdaptiveRelaxation;
+        public bool decimateRelaxBlendShapeThreshold;
+        public bool decimateSkipCoarseBoundaryDriftReject;
         public bool optimizeTextures;
         public bool removeUnusedTextureProperties = true;
         public bool simplifySolidAndFlatTextures = true;
@@ -116,6 +133,8 @@ namespace SHIKI.AvatarOptimization
         public bool atlasCompatibleMaterials = true;
         public int atlasMaxSize = 2048;
         public int atlasPadding = 4;
+        public List<MaterialMergeRule> materialMergeRules = new List<MaterialMergeRule>();
+        [NonSerialized] public Func<Material, bool> excludeFromMerge;
 
         public bool conservativeReferenceProtection = true;
         public List<MeshOptimizationRule> meshRules = new List<MeshOptimizationRule>();

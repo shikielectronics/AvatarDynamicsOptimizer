@@ -46,6 +46,16 @@ namespace SHIKI.ADO
     }
 
     [Serializable]
+    public sealed class AdoMaterialRule
+    {
+        public string materialGuid = "";
+        public string materialPath = "";
+        public string materialName = "";
+        public int policy; // 0=Auto, 1=Never, 2=GroupWith (SHIKI.AvatarOptimization.MaterialMergePolicy)
+        public string groupId = "";
+    }
+
+    [Serializable]
     public sealed class AdoProfileData
     {
         public bool removeHiddenObjects = true;
@@ -58,6 +68,8 @@ namespace SHIKI.ADO
         [Range(0.05f, 1f)] public float decimateRatio = 0.7f;
         public int decimateTargetTriangles = 70000;
         public bool decimateAutoAdjust;
+        // パフォーマンス優先。コアの保護緩和フラグ4つをまとめて有効にする。
+        public bool decimatePerformancePriority;
         public bool decimatePreserveSeams = true;
         // AT の「見た目優先」モード。コアパイプラインに外観パスができるまで値のみ保持する。
         public bool appearanceAwareReduction;
@@ -115,6 +127,7 @@ namespace SHIKI.ADO
         public bool atlasCompatibleMaterials = true;
         public int atlasMaxSize = 2048;
         public int atlasPadding = 4;
+        public List<AdoMaterialRule> materialMergeRules = new List<AdoMaterialRule>();
 
         // ADO-only target-rank planner state.
         public int targetPlatform; // 0=VRChatPC, 1=VRChatAndroid, 2=Cluster, 3=Custom
