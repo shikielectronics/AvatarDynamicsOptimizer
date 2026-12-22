@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 
 namespace SHIKI.AvatarOptimization
 {
@@ -10,6 +11,7 @@ namespace SHIKI.AvatarOptimization
         public string code = "";
         public string path = "";
         public string message = "";
+        public string[] messageArgs;
 
         public OptimizationFinding() { }
 
@@ -67,6 +69,18 @@ namespace SHIKI.AvatarOptimization
         public void Add(OptimizationSeverity severity, string code, string path, string message)
         {
             findings.Add(new OptimizationFinding(severity, code, path, message));
+        }
+
+        public void Add(OptimizationSeverity severity, string code, string path, string message, params object[] args)
+        {
+            var finding = new OptimizationFinding(severity, code, path, message);
+            if (args != null && args.Length > 0)
+            {
+                finding.messageArgs = new string[args.Length];
+                for (int i = 0; i < args.Length; i++)
+                    finding.messageArgs[i] = Convert.ToString(args[i], CultureInfo.InvariantCulture) ?? "";
+            }
+            findings.Add(finding);
         }
     }
 }

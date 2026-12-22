@@ -147,6 +147,7 @@ namespace SHIKI.AvatarOptimization
         internal static void Run(GameObject avatar, OptimizationConfig options, OptimizationReport report)
         {
             if (!avatar || options == null || report == null || options.boneMergeMode == BoneMergeMode.Keep) return;
+            if (!PhysicsRetention.TryCheckReadable(avatar, report, out _)) return;
             Validate(options);
             var plan = BuildPlan(avatar, options, report);
             var applied = new HashSet<Transform>();

@@ -24,6 +24,7 @@ namespace SHIKI.AvatarOptimization.Safety.Animation
         public readonly HashSet<Component> AnimatedPhysBones = new HashSet<Component>();
         public readonly HashSet<Renderer> MaterialAnimatedRenderers = new HashSet<Renderer>();
         public readonly HashSet<Renderer> UvAnimatedRenderers = new HashSet<Renderer>();
+        public readonly HashSet<Renderer> CanEnableRenderers = new HashSet<Renderer>();
 
         public bool CanBecomeInactive(Transform t)
         {
@@ -58,7 +59,12 @@ namespace SHIKI.AvatarOptimization.Safety.Animation
                     if (!target) continue;
 
                     var curve = AnimationUtility.GetEditorCurve(clip, binding);
-                    GetMinMax(curve, out float minVal, out float maxVal);
+                    if (!GetMinMax(curve, out float minVal, out float maxVal))
+                    {
+                        // Unknown values are treated conservatively: the target may be shown or hidden.
+                        minVal = 0f;
+                        maxVal = 1f;
+                    }
 
                     if (binding.propertyName == "m_IsActive")
                     {
@@ -70,6 +76,11 @@ namespace SHIKI.AvatarOptimization.Safety.Animation
                         var r = target.GetComponent<Renderer>();
                         if (r && minVal <= 0.5f)
                             AddRendererReason(summary, r, $"Renderer.m_Enabled animated to 0 in {clip.name}");
+                        if (maxVal > 0.5f)
+                        {
+                            var boundRenderer = FindBoundRenderer(target, binding.type);
+                            if (boundRenderer) summary.CanEnableRenderers.Add(boundRenderer);
+                        }
                         var pb = target.GetComponent(CorePhysicsConstants.VrcPhysBoneSimpleName);
                         if (pb) summary.AnimatedPhysBones.Add(pb);
                     }
@@ -134,6 +145,18 @@ namespace SHIKI.AvatarOptimization.Safety.Animation
             return summary;
         }
 
+        private static Renderer FindBoundRenderer(Transform target, Type bindingType)
+        {
+            if (!target || bindingType == null || !typeof(Renderer).IsAssignableFrom(bindingType)) return null;
+            var renderers = target.GetComponents<Renderer>();
+            for (int i = 0; i < renderers.Length; i++)
+            {
+                var renderer = renderers[i];
+                if (renderer && bindingType.IsInstanceOfType(renderer)) return renderer;
+            }
+            return null;
+        }
+
         private static void AddRendererReason(DynamicBindingSummary summary, Renderer r, string reason)
         {
             if (!summary.DynamicHideOrTransparentReasons.ContainsKey(r))
@@ -149,12 +172,12 @@ namespace SHIKI.AvatarOptimization.Safety.Animation
                    prop.EndsWith("_Color.w", StringComparison.OrdinalIgnoreCase);
         }
 
-        private static void GetMinMax(AnimationCurve curve, out float minVal, out float maxVal)
+        private static bool GetMinMax(AnimationCurve curve, out float minVal, out float maxVal)
         {
             if (curve == null || curve.length == 0)
             {
                 minVal = maxVal = 0f;
-                return;
+                return false;
             }
             minVal = float.MaxValue;
             maxVal = float.MinValue;
@@ -162,9 +185,15 @@ namespace SHIKI.AvatarOptimization.Safety.Animation
             for (int i = 0; i < keys.Length; i++)
             {
                 float v = keys[i].value;
+                if (float.IsNaN(v) || float.IsInfinity(v))
+                {
+                    minVal = maxVal = 0f;
+                    return false;
+                }
                 if (v < minVal) minVal = v;
                 if (v > maxVal) maxVal = v;
             }
+            return true;
         }
     }
 }

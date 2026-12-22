@@ -80,6 +80,12 @@ namespace SHIKI.AvatarOptimization.Safety
         public bool IsRendererUvAnimated(Renderer renderer) =>
             renderer && bindingSummary.UvAnimatedRenderers.Contains(renderer);
 
+        public bool CanBecomeEnabled(Renderer renderer) =>
+            renderer && bindingSummary.CanEnableRenderers.Contains(renderer);
+
+        public bool CanBecomeActiveSelf(Transform target) =>
+            target && bindingSummary.CanBecomeActiveMap.TryGetValue(target, out bool value) && value;
+
         public bool CanRendererBeHiddenOrTransparent(Renderer renderer, out string reason)
         {
             if (!renderer) { reason = null; return false; }

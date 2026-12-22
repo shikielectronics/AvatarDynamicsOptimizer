@@ -19,6 +19,9 @@ namespace SHIKI.AvatarOptimization.Algorithms
         public int RemovedDuplicatePhysBones;
         public int RemovedEndBones;
         public int DeduplicatedColliders;
+        public readonly HashSet<int> RemovedPhysBoneIds = new HashSet<int>();
+        public readonly Dictionary<int, int> PhysBoneReplacements = new Dictionary<int, int>();
+        public readonly Dictionary<int, int> ColliderReplacements = new Dictionary<int, int>();
 
         public bool Changed =>
             MergedPhysBones > 0 || RemovedDuplicatePhysBones > 0 ||
@@ -65,8 +68,15 @@ namespace SHIKI.AvatarOptimization.Algorithms
         public static PhysBoneOptimizeResult Optimize(GameObject workingRoot, AvatarReferenceGraph graph,
             OptimizationConfig config, OptimizationReport report)
         {
+            return OptimizeInternal(workingRoot, graph, config, report, true);
+        }
+
+        internal static PhysBoneOptimizeResult OptimizeInternal(GameObject workingRoot, AvatarReferenceGraph graph,
+            OptimizationConfig config, OptimizationReport report, bool verifyReadable)
+        {
             var result = new PhysBoneOptimizeResult();
             if (!workingRoot || config == null || !config.optimizePhysBones) return result;
+            if (verifyReadable && !PhysicsRetention.TryCheckReadable(workingRoot, report, out _)) return result;
 
             if (!TryCollectAnimationIndex(workingRoot, out var animationIndex))
             {
@@ -79,21 +89,21 @@ namespace SHIKI.AvatarOptimization.Algorithms
 
             if (config.mergeCompatiblePhysBones)
                 result.RemovedDuplicatePhysBones = DeduplicateSameRootPhysBones(workingRoot, graph,
-                    animationIndex, report);
+                    animationIndex, report, result);
 
             if (config.mergeCompatiblePhysBones)
             {
                 if (config.physBoneMergeMode == PhysBoneMergeMode.AllCompatibleGroups)
                 {
                     result.MergedPhysBones = MergeAllCompatiblePhysBones(workingRoot, graph, animationIndex,
-                        report, out int mergedGroups, out int preservedCount);
+                        report, result, out int mergedGroups, out int preservedCount);
                     result.MergedGroups = mergedGroups;
                     result.PreservedPhysBones = preservedCount;
                 }
                 else
                 {
                     result.MergedPhysBones = MergeCompatiblePhysBones(workingRoot, graph, animationIndex,
-                        externalProtected, report);
+                        externalProtected, report, result);
                 }
             }
 
@@ -101,7 +111,7 @@ namespace SHIKI.AvatarOptimization.Algorithms
                 result.RemovedEndBones = ReplaceEndBones(workingRoot, graph, animationIndex, report);
 
             if (config.deduplicatePhysBoneColliders)
-                result.DeduplicatedColliders = DeduplicateColliders(workingRoot, animationIndex, report);
+                result.DeduplicatedColliders = DeduplicateColliders(workingRoot, animationIndex, report, result);
 
             return result;
         }
@@ -149,7 +159,7 @@ namespace SHIKI.AvatarOptimization.Algorithms
         }
 
         private static int DeduplicateSameRootPhysBones(GameObject workingRoot, AvatarReferenceGraph graph,
-            PhysBoneAnimationIndex animationIndex, OptimizationReport report)
+            PhysBoneAnimationIndex animationIndex, OptimizationReport report, PhysBoneOptimizeResult result)
         {
             int removed = 0;
             var physBones = workingRoot.GetComponentsInChildren<Component>(true)
@@ -183,11 +193,15 @@ namespace SHIKI.AvatarOptimization.Algorithms
                     if (group.Count < 2) continue;
 
                     int duplicates = 0;
+                    int survivorId = group[0].Component.GetInstanceID();
                     for (int i = 1; i < group.Count; i++)
                     {
                         var duplicate = group[i].Component;
                         if (!duplicate) continue;
                         if (IsReferencedByExternalComponent(workingRoot, duplicate)) continue;
+                        int duplicateId = duplicate.GetInstanceID();
+                        result.RemovedPhysBoneIds.Add(duplicateId);
+                        result.PhysBoneReplacements[duplicateId] = survivorId;
                         UnityEngine.Object.DestroyImmediate(duplicate);
                         duplicates++;
                     }
@@ -202,7 +216,8 @@ namespace SHIKI.AvatarOptimization.Algorithms
         }
 
         private static int MergeCompatiblePhysBones(GameObject workingRoot, AvatarReferenceGraph graph,
-            PhysBoneAnimationIndex animationIndex, HashSet<Transform> externalProtected, OptimizationReport report)
+            PhysBoneAnimationIndex animationIndex, HashSet<Transform> externalProtected, OptimizationReport report,
+            PhysBoneOptimizeResult result)
         {
             int mergedTotal = 0;
             var allPhysBones = workingRoot.GetComponentsInChildren<Component>(true)
@@ -260,7 +275,7 @@ namespace SHIKI.AvatarOptimization.Algorithms
                 }
                 if (bestGroup == null) continue;
 
-                if (TryMergeSiblingChains(workingRoot, parent, bestGroup, report))
+                if (TryMergeSiblingChains(workingRoot, parent, bestGroup, report, result))
                     mergedTotal += bestGroup.Count - 1;
             }
             return mergedTotal;
@@ -293,7 +308,7 @@ namespace SHIKI.AvatarOptimization.Algorithms
         }
 
         private static bool TryMergeSiblingChains(GameObject workingRoot, Transform parent,
-            List<PhysBoneCandidate> group, OptimizationReport report)
+            List<PhysBoneCandidate> group, OptimizationReport report, PhysBoneOptimizeResult result)
         {
             var survivor = group[0].Component;
             if (!survivor || !parent) return false;
@@ -331,9 +346,15 @@ namespace SHIKI.AvatarOptimization.Algorithms
                 return false;
             }
 
+            int mergedId = merged.GetInstanceID();
             foreach (var candidate in group)
                 if (candidate.Component)
+                {
+                    int removedId = candidate.Component.GetInstanceID();
+                    result.RemovedPhysBoneIds.Add(removedId);
+                    result.PhysBoneReplacements[removedId] = mergedId;
                     UnityEngine.Object.DestroyImmediate(candidate.Component);
+                }
 
             report?.Add(OptimizationSeverity.Info, "PHYSBONE_MERGED", parent.name,
                 $"Merged {group.Count} equivalent PhysBones under {parent.name}.");
@@ -443,6 +464,12 @@ namespace SHIKI.AvatarOptimization.Algorithms
             PhysBoneAnimationIndex animationIndex, OptimizationReport report)
         {
             int removed = 0;
+            var protectedByPhysics = new Dictionary<Transform, HashSet<Component>>();
+            if (!PhysicsRetention.TryBuildPhysicsProtectionMap(workingRoot, protectedByPhysics, out string failure))
+            {
+                PhysicsRetention.ReportScanSkipped(report, failure);
+                return 0;
+            }
             var weightedBones = CollectWeightedBones(workingRoot);
             var referencedByIgnores = CollectIgnoreTransformReferences(workingRoot);
             CollectRootTransformReferences(workingRoot, referencedByIgnores);
@@ -473,7 +500,8 @@ namespace SHIKI.AvatarOptimization.Algorithms
                 if (weightedBones.Contains(leaf)) continue;
                 if (referencedByIgnores.Contains(leaf)) continue;
                 if (animationIndex.AnimatedTransforms.Contains(leaf)) continue;
-                if (HasExternalProtection(graph, physBone, leaf)) continue;
+                if (ProtectedByOtherPhysics(protectedByPhysics, leaf, physBone)) continue;
+                if (HasExternalProtection(graph, leaf)) continue;
 
                 Vector3 localOffset = leaf.localPosition;
                 string leafName = leaf.name;
@@ -487,8 +515,18 @@ namespace SHIKI.AvatarOptimization.Algorithms
             return removed;
         }
 
+        private static bool ProtectedByOtherPhysics(Dictionary<Transform, HashSet<Component>> protectedByPhysics,
+            Transform leaf, Component current)
+        {
+            if (!leaf || protectedByPhysics == null) return false;
+            if (!protectedByPhysics.TryGetValue(leaf, out var owners)) return false;
+            foreach (var owner in owners)
+                if (owner && owner != current) return true;
+            return false;
+        }
+
         private static int DeduplicateColliders(GameObject workingRoot,
-            PhysBoneAnimationIndex animationIndex, OptimizationReport report)
+            PhysBoneAnimationIndex animationIndex, OptimizationReport report, PhysBoneOptimizeResult result)
         {
             int removed = 0;
             var colliders = workingRoot.GetComponentsInChildren<Component>(true)
@@ -525,6 +563,7 @@ namespace SHIKI.AvatarOptimization.Algorithms
                     {
                         var duplicate = group[i].Component;
                         if (!duplicate) continue;
+                        result.ColliderReplacements[duplicate.GetInstanceID()] = survivor.GetInstanceID();
                         RepointColliderReferences(workingRoot, duplicate, survivor);
                         UnityEngine.Object.DestroyImmediate(duplicate);
                         removed++;
@@ -688,17 +727,15 @@ namespace SHIKI.AvatarOptimization.Algorithms
             return false;
         }
 
-        private static bool HasExternalProtection(AvatarReferenceGraph graph, Component physBone, Transform leaf)
+        private static bool HasExternalProtection(AvatarReferenceGraph graph, Transform leaf)
         {
             if (graph == null) return false;
-            string physBoneType = physBone.GetType().Name;
             foreach (var entry in graph.AllProtections)
             {
+                if (entry == null) continue;
                 if (entry.Target != leaf && entry.Target != leaf.gameObject) continue;
-                if (entry.Scope == ProtectionScope.BoneTransform &&
-                    entry.Source == physBoneType &&
-                    entry.Reason == "Physics chain.")
-                    continue;
+                // Per-setting physics protection is handled by the live physics protection map.
+                if (PhysicsRetention.IsPhysicsSourceName(entry.Source)) continue;
                 return true;
             }
             return false;
@@ -1142,7 +1179,7 @@ namespace SHIKI.AvatarOptimization.Algorithms
         }
 
         private static int MergeAllCompatiblePhysBones(GameObject workingRoot, AvatarReferenceGraph graph,
-            PhysBoneAnimationIndex animationIndex, OptimizationReport report,
+            PhysBoneAnimationIndex animationIndex, OptimizationReport report, PhysBoneOptimizeResult result,
             out int mergedGroups, out int preservedCount)
         {
             mergedGroups = 0;
@@ -1382,7 +1419,7 @@ namespace SHIKI.AvatarOptimization.Algorithms
             // Step 3: Execute every plan atomically (build -> verify -> destroy old).
             foreach (var plan in plans)
             {
-                if (ExecuteAllGroupsPlan(plan, report))
+                if (ExecuteAllGroupsPlan(plan, report, result))
                 {
                     mergedGroups++;
                     mergedTotal += plan.Chains.Count - 1;
@@ -1555,7 +1592,8 @@ namespace SHIKI.AvatarOptimization.Algorithms
             return chain0[0];
         }
 
-        private static bool ExecuteAllGroupsPlan(AllGroupsMergePlan plan, OptimizationReport report)
+        private static bool ExecuteAllGroupsPlan(AllGroupsMergePlan plan, OptimizationReport report,
+            PhysBoneOptimizeResult result)
         {
             if (plan == null || !plan.TargetRoot || !plan.Host || plan.Chains == null || plan.Chains.Count < 2)
                 return false;
@@ -1597,9 +1635,15 @@ namespace SHIKI.AvatarOptimization.Algorithms
                 return false;
             }
 
+            int mergedId = merged.GetInstanceID();
             foreach (var c in plan.Chains)
                 if (c.Component)
+                {
+                    int removedId = c.Component.GetInstanceID();
+                    result.RemovedPhysBoneIds.Add(removedId);
+                    result.PhysBoneReplacements[removedId] = mergedId;
                     UnityEngine.Object.DestroyImmediate(c.Component);
+                }
 
             string scope = plan.IsCrossParent ? "cross-parent LCA" : "shared parent";
             report?.Add(OptimizationSeverity.Info, "PHYSBONE_MERGED", plan.TargetRoot.name,

@@ -41,27 +41,88 @@ namespace SHIKI.AvatarOptimization.Pipeline.Passes
 
         public void Execute(OptimizationContext context)
         {
+            if (context.PhysicsUnreadable)
+            {
+                PhysicsRetention.ReportScanSkipped(context.Report, null);
+                return;
+            }
             var root = context.WorkingRoot;
+            var config = context.Config;
+            bool removeHidden = config == null || config.removeHiddenObjects;
+            const bool preserveBlendShapes = false;
+            var seedRetained = new HashSet<Transform> { root.transform };
+            var seedLive = new HashSet<Transform>();
+            var policyRetained = new HashSet<Transform>();
+            Action<Transform> seedProtect = t =>
+            {
+                while (t && (t == root.transform || t.IsChildOf(root.transform)))
+                {
+                    if (!seedRetained.Add(t)) break;
+                    if (t == root.transform) break;
+                    t = t.parent;
+                }
+            };
+            Action<Transform> policyProtect = t =>
+            {
+                while (t && (t == root.transform || t.IsChildOf(root.transform)))
+                {
+                    bool addedSeed = seedRetained.Add(t);
+                    bool addedPolicy = policyRetained.Add(t);
+                    if (!addedSeed && !addedPolicy) break;
+                    if (t == root.transform) break;
+                    t = t.parent;
+                }
+            };
+            PhysicsRetention.CollectProtectedContent(root, context.ReferenceGraph,
+                config != null && config.conservativeReferenceProtection,
+                removeHidden, preserveBlendShapes, seedRetained, seedLive, seedProtect,
+                policyProtect, context.CancellationToken);
+            var physicsRetained = new HashSet<Transform>();
+            Action<Transform> physicsProtect = t =>
+            {
+                while (t && (t == root.transform || t.IsChildOf(root.transform)))
+                {
+                    seedRetained.Add(t);
+                    physicsRetained.Add(t);
+                    if (t == root.transform) break;
+                    t = t.parent;
+                }
+            };
+            var protection = PhysicsRetention.ProtectLivePhysics(root, seedRetained, seedLive, physicsProtect,
+                context.CancellationToken);
+            if (protection.Unreadable)
+            {
+                PhysicsRetention.ReportScanSkipped(context.Report, protection.FailureReason);
+                return;
+            }
             var toDestroy = new List<GameObject>();
-            foreach (var t in root.GetComponentsInChildren<Transform>(true))
+            var transforms = root.GetComponentsInChildren<Transform>(true);
+            foreach (var t in transforms)
             {
                 if (!t || t == root.transform) continue;
                 var go = t.gameObject;
                 if (go.activeSelf) continue;
-                if (context.ReferenceGraph.IsProtected(go, ProtectionScope.GameObjectActive))
+                if (context.ReferenceGraph != null &&
+                    context.ReferenceGraph.IsProtected(go, ProtectionScope.GameObjectActive))
                     continue;
+                if (policyRetained.Contains(t)) continue;
+                if (physicsRetained.Contains(t)) continue;
                 toDestroy.Add(go);
+            }
+            foreach (var go in toDestroy)
+            {
+                if (!go) continue;
+                foreach (var t in go.GetComponentsInChildren<Transform>(true))
+                    context.RemovedTransformIds.Add(t.GetInstanceID());
             }
             foreach (var go in toDestroy)
                 if (go) UnityEngine.Object.DestroyImmediate(go);
 
-            // Also remove disabled Renderers on active GameObjects when not animation-protected
-            // so their bones can be reclaimed by OrphanArmaturePrunerPass.
+            // Remove disabled Renderers that are not kept by the shared hidden-renderer decision.
             foreach (var r in root.GetComponentsInChildren<Renderer>(true))
             {
-                if (!r || r.enabled) continue;
-                if (context.ReferenceGraph.IsProtected(r, ProtectionScope.RendererEnabled) ||
-                    context.ReferenceGraph.IsProtected(r.gameObject, ProtectionScope.GameObjectActive))
+                if (!r) continue;
+                if (!HiddenRendererPolicy.IsRemoved(r, context.WorkingRoot, context.ReferenceGraph, removeHidden, preserveBlendShapes))
                     continue;
                 var go = r.gameObject;
                 bool wasMeshRenderer = r is MeshRenderer;
@@ -1058,6 +1119,11 @@ namespace SHIKI.AvatarOptimization.Pipeline.Passes
 
         public void Execute(OptimizationContext context)
         {
+            if (context.PhysicsUnreadable)
+            {
+                PhysicsRetention.ReportScanSkipped(context.Report, null);
+                return;
+            }
             BoneMergeOptimizer.Run(context.WorkingRoot, context.Config, context.Report);
         }
     }
@@ -1069,8 +1135,15 @@ namespace SHIKI.AvatarOptimization.Pipeline.Passes
 
         public void Execute(OptimizationContext context)
         {
+            if (context.PhysicsUnreadable)
+            {
+                PhysicsRetention.ReportScanSkipped(context.Report, null);
+                return;
+            }
             var root = context.WorkingRoot;
+            var config = context.Config;
             var protectedTransforms = new HashSet<Transform> { root.transform };
+            var liveTransforms = new HashSet<Transform>();
             Action<Transform> protectWithAncestors = t =>
             {
                 while (t && (t == root.transform || t.IsChildOf(root.transform)))
@@ -1080,77 +1153,18 @@ namespace SHIKI.AvatarOptimization.Pipeline.Passes
                     t = t.parent;
                 }
             };
-
-            // Only active, visible SkinnedMeshRenderers with a valid mesh protect their bones.
-            // Hidden, disabled, or meshless renderers do NOT keep unused outfit/mesh bones alive.
-            foreach (var skin in root.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+            PhysicsRetention.CollectProtectedContent(root, context.ReferenceGraph,
+                config != null && config.conservativeReferenceProtection,
+                config == null || config.removeHiddenObjects,
+                false,
+                protectedTransforms, liveTransforms, protectWithAncestors, null,
+                context.CancellationToken);
+            var protection = PhysicsRetention.ProtectLivePhysics(root, protectedTransforms, liveTransforms,
+                protectWithAncestors, context.CancellationToken);
+            if (protection.Unreadable)
             {
-                if (!skin || !skin.enabled || !skin.gameObject.activeInHierarchy || !skin.sharedMesh)
-                    continue;
-                protectWithAncestors(skin.transform);
-                protectWithAncestors(skin.rootBone);
-                if (skin.bones != null)
-                {
-                    for (int i = 0; i < skin.bones.Length; i++)
-                        if (skin.bones[i]) protectWithAncestors(skin.bones[i]);
-                }
-            }
-
-            // Always preserve Humanoid rig bones and their ancestors.
-            foreach (var animator in root.GetComponentsInChildren<Animator>(true))
-            {
-                if (!animator || !animator.isHuman) continue;
-                for (int i = 0; i < (int)HumanBodyBones.LastBone; i++)
-                {
-                    try
-                    {
-                        var bone = animator.GetBoneTransform((HumanBodyBones)i);
-                        if (bone) protectWithAncestors(bone);
-                    }
-                    catch { }
-                }
-            }
-
-            // Protect transforms referenced by non-mesh, non-physics protection sources (e.g. Animator,
-            // VRCAvatarDescriptor.EyeLook, VRCContact, Constraints). Stale SkinnedMeshRenderer:* and
-            // discardable physics entries from before HiddenObjectPrune are ignored here because
-            // active visible SkinnedMeshRenderers are already scanned live above.
-            if (context.Config.conservativeReferenceProtection && context.ReferenceGraph != null)
-            {
-                foreach (var entry in context.ReferenceGraph.AllProtections)
-                {
-                    if (entry == null || entry.Scope != ProtectionScope.BoneTransform) continue;
-                    var targetTransform = entry.Target as Transform;
-                    if (!targetTransform) continue;
-                    string src = entry.Source ?? "";
-                    if (src.StartsWith("SkinnedMeshRenderer:", StringComparison.Ordinal)) continue;
-                    if (src == "VRCPhysBone" || src == "VRCPhysBoneCollider" ||
-                        src == "DynamicBone" || src == "DynamicBoneCollider") continue;
-                    protectWithAncestors(targetTransform);
-                }
-            }
-
-            // Protect transforms carrying non-discardable active components (e.g. active MeshRenderers,
-            // Constraints, Contacts, Animators, Cameras). Discardable physics components (PhysBone/
-            // DynamicBone) attached solely to dead bones of hidden/deleted meshes are pruned with them.
-            foreach (var t in root.GetComponentsInChildren<Transform>(true))
-            {
-                if (!t || t == root.transform) continue;
-                var comps = t.GetComponents<Component>();
-                for (int i = 0; i < comps.Length; i++)
-                {
-                    var c = comps[i];
-                    if (!c || c is Transform) continue;
-                    if (IsDiscardablePhysicsComponent(c)) continue;
-                    if (c is Renderer r && (!r.enabled || !r.gameObject.activeInHierarchy)) continue;
-                    if (c is MeshFilter)
-                    {
-                        var mr = t.GetComponent<MeshRenderer>();
-                        if (!mr || !mr.enabled || !mr.gameObject.activeInHierarchy) continue;
-                    }
-                    protectWithAncestors(t);
-                    break;
-                }
+                PhysicsRetention.ReportScanSkipped(context.Report, protection.FailureReason);
+                return;
             }
 
             int prunedBones = 0;
@@ -1163,6 +1177,7 @@ namespace SHIKI.AvatarOptimization.Pipeline.Passes
                     if (!t || t == root.transform) continue;
                     if (t.childCount > 0) continue;
                     if (protectedTransforms.Contains(t)) continue;
+                    context.RemovedTransformIds.Add(t.GetInstanceID());
                     UnityEngine.Object.DestroyImmediate(t.gameObject);
                     prunedBones++;
                     changed = true;
@@ -1176,17 +1191,6 @@ namespace SHIKI.AvatarOptimization.Pipeline.Passes
             }
         }
 
-        private static bool IsDiscardablePhysicsComponent(Component component)
-        {
-            if (!component) return false;
-            string name = component.GetType().Name;
-            return name == "VRCPhysBone" ||
-                   name == "VRCPhysBoneCollider" ||
-                   name == "DynamicBone" ||
-                   name == "DynamicBoneCollider" ||
-                   name == "DynamicBoneColliderBase" ||
-                   name == "DynamicBonePlaneCollider";
-        }
     }
 
     internal sealed class TextureResizePass : IOptimizationPass

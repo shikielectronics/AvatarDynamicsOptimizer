@@ -1,7 +1,10 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
+using SHIKI.AvatarOptimization.Safety;
 using UnityEditor;
 using UnityEngine;
+using Object = UnityEngine.Object;
 
 namespace SHIKI.AvatarOptimization
 {
@@ -10,11 +13,15 @@ namespace SHIKI.AvatarOptimization
         // コピーだけを対象とする。非表示はactiveInHierarchy=falseまたはRenderer.enabled=false。
         internal static void Run(GameObject root, OptimizationReport report, bool preserveBlendShapes = false)
         {
+            if (!root) return;
+            var graph = AvatarReferenceGraph.Build(root, true);
             var keep = new HashSet<GameObject>();
             var referenced = new HashSet<Object>();
             var scanned = new HashSet<Component>();
             var pending = new Queue<Component>();
-            System.Action<Transform> keepParents = t =>
+            var seedRetained = new HashSet<Transform> { root.transform };
+            var live = new HashSet<Transform>();
+            Action<Transform> keepParents = t =>
             {
                 while (t && (t == root.transform || t.IsChildOf(root.transform)))
                 {
@@ -23,7 +30,27 @@ namespace SHIKI.AvatarOptimization
                     t = t.parent;
                 }
             };
-            System.Action<Object> protect = obj =>
+            Action<Transform> seedProtect = t =>
+            {
+                while (t && (t == root.transform || t.IsChildOf(root.transform)))
+                {
+                    seedRetained.Add(t);
+                    if (t == root.transform) break;
+                    t = t.parent;
+                }
+            };
+            Action<Transform> policyKeep = t =>
+            {
+                while (t && (t == root.transform || t.IsChildOf(root.transform)))
+                {
+                    bool addedSeed = seedRetained.Add(t);
+                    bool addedKeep = keep.Add(t.gameObject);
+                    if (!addedSeed && !addedKeep) break;
+                    if (t == root.transform) break;
+                    t = t.parent;
+                }
+            };
+            Action<Object> protect = obj =>
             {
                 var go = obj as GameObject;
                 if (obj is Component c) go = c.gameObject;
@@ -43,6 +70,17 @@ namespace SHIKI.AvatarOptimization
                     pending.Enqueue(referred);
                 }
             };
+            Action<Object> addLiveFromReference = obj =>
+            {
+                Transform t = obj as Transform;
+                if (!t && obj is GameObject go) t = go.transform;
+                if (!t && obj is Component component) t = component.transform;
+                if (t && (t == root.transform || t.IsChildOf(root.transform))) live.Add(t);
+            };
+
+            PhysicsRetention.CollectProtectedContent(root, graph, true, true, preserveBlendShapes,
+                seedRetained, live, seedProtect, policyKeep);
+
             keep.Add(root);
             if (preserveBlendShapes)
                 foreach (var renderer in root.GetComponentsInChildren<Renderer>(true))
@@ -82,14 +120,42 @@ namespace SHIKI.AvatarOptimization
                 var so = new SerializedObject(c);
                 var it = so.GetIterator();
                 while (it.Next(true))
-                    if (it.propertyType == SerializedPropertyType.ObjectReference &&
-                        it.propertyPath != "m_GameObject" && it.propertyPath != "m_Script")
-                        protect(it.objectReferenceValue);
+                {
+                    if (it.propertyType != SerializedPropertyType.ObjectReference) continue;
+                    if (it.propertyPath == "m_GameObject" || it.propertyPath == "m_Script") continue;
+                    var value = it.objectReferenceValue;
+                    protect(value);
+                    addLiveFromReference(value);
+                }
             }
+
+            Action<Transform> physicsProtect = t =>
+            {
+                while (t && (t == root.transform || t.IsChildOf(root.transform)))
+                {
+                    seedRetained.Add(t);
+                    keep.Add(t.gameObject);
+                    if (t == root.transform) break;
+                    t = t.parent;
+                }
+            };
+            var protection = PhysicsRetention.ProtectLivePhysics(root, seedRetained, live, physicsProtect);
+            if (protection.Unreadable)
+            {
+                PhysicsRetention.ReportScanSkipped(report, protection.FailureReason);
+                return;
+            }
+
             int removedRenderers = 0, removedObjects = 0, retained = 0;
             foreach (var r in root.GetComponentsInChildren<Renderer>(true))
             {
-                if (r.enabled && r.gameObject.activeInHierarchy) continue;
+                if (!r) continue;
+                bool visible = r.enabled && r.gameObject.activeInHierarchy;
+                if (!HiddenRendererPolicy.IsRemoved(r, root, graph, true, preserveBlendShapes))
+                {
+                    if (!visible) retained++;
+                    continue;
+                }
                 if (referenced.Contains(r)) { retained++; continue; }
                 var go = r.gameObject;
                 bool wasMesh = r is MeshRenderer;
@@ -107,7 +173,16 @@ namespace SHIKI.AvatarOptimization
             foreach (var t in root.GetComponentsInChildren<Transform>(true).Reverse())
             {
                 if (!t || t == root.transform || t.gameObject.activeInHierarchy) continue;
-                if (keep.Contains(t.gameObject)) { retained++; continue; }
+                if (keep.Contains(t.gameObject))
+                {
+                    retained++;
+                    continue;
+                }
+                if (graph.IsProtected(t.gameObject, ProtectionScope.GameObjectActive))
+                {
+                    retained++;
+                    continue;
+                }
                 Object.DestroyImmediate(t.gameObject);
                 removedObjects++;
             }

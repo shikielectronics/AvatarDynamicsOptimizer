@@ -45,17 +45,24 @@ namespace SHIKI.AvatarOptimization
             if (deletedSkins == 0 || candidates.Count == 0) return;
 
             var keep = new HashSet<Transform> { avatar.transform };
+            var live = new HashSet<Transform> { avatar.transform };
             Action<Transform> protect = t => ForAncestors(avatar.transform, t, p => keep.Add(p));
+            Action<Transform> protectLive = t =>
+            {
+                if (!t) return;
+                protect(t);
+                live.Add(t);
+            };
             var liveBones = new HashSet<Transform>();
 
             // 非表示でも残したSkinを含め、ボーンパレットとRootBoneを全て保護する。
             foreach (var skin in avatar.GetComponentsInChildren<SkinnedMeshRenderer>(true))
             {
                 if (!skin) continue;
-                protect(skin.transform);
-                protect(skin.rootBone);
+                protectLive(skin.transform);
+                protectLive(skin.rootBone);
                 if (skin.rootBone) liveBones.Add(skin.rootBone);
-                foreach (var bone in skin.bones ?? Array.Empty<Transform>()) protect(bone);
+                foreach (var bone in skin.bones ?? Array.Empty<Transform>()) protectLive(bone);
                 foreach (var bone in skin.bones ?? Array.Empty<Transform>()) if (bone) liveBones.Add(bone);
             }
             foreach (var animator in avatar.GetComponentsInChildren<Animator>(true))
@@ -66,7 +73,7 @@ namespace SHIKI.AvatarOptimization
                     try
                     {
                         var bone = animator.GetBoneTransform((HumanBodyBones)i);
-                        protect(bone);
+                        protectLive(bone);
                         if (bone) liveBones.Add(bone);
                     }
                     catch { /* 未割当の任意骨はスキップする。 */ }
@@ -82,22 +89,15 @@ namespace SHIKI.AvatarOptimization
                 if (t && !candidates.Contains(t) && t.parent && candidates.Contains(t.parent)) protect(t.parent);
 
             var animations = new List<Tuple<Transform, AnimationClip>>();
-            // 先に通常Componentの参照を走査し、子や外部参照が候補ボーンを保持するか確定する。
-            // PhysBone参照を先に捨てると、後から子が候補親を保持してもPhysBoneのroot等が失われる。
             var components = avatar.GetComponentsInChildren<Component>(true)
-                .Where(component => component)
-                .OrderBy(component => candidates.Contains(component.transform) && IsDiscardablePhysics(component) ? 1 : 0)
+                .Where(component => component && !PhysicsRetention.IsPhysicsComponent(component))
                 .ToArray();
             try
             {
                 foreach (var component in components)
                 {
                     if (!component || component is Transform) continue;
-                    bool disposable = candidates.Contains(component.transform) && IsDiscardablePhysics(component) &&
-                                     !keep.Contains(component.transform);
-                    if (!disposable) protect(component.transform);
-                    // 削除対象と一緒に消える物理コンポーネントの内部参照は保護不要。
-                    if (disposable) continue;
+                    protectLive(component.transform);
                     var serialized = new SerializedObject(component);
                     var property = serialized.GetIterator();
                     while (property.Next(true))
@@ -105,9 +105,9 @@ namespace SHIKI.AvatarOptimization
                         if (property.propertyType != SerializedPropertyType.ObjectReference ||
                             property.propertyPath == "m_GameObject" || property.propertyPath == "m_Script") continue;
                         var obj = property.objectReferenceValue;
-                        if (obj is Transform transform) protect(transform);
-                        else if (obj is GameObject go) protect(go.transform);
-                        else if (obj is Component referenced) protect(referenced.transform);
+                        if (obj is Transform transform) protectLive(transform);
+                        else if (obj is GameObject go) protectLive(go.transform);
+                        else if (obj is Component referenced) protectLive(referenced.transform);
                         if (obj is RuntimeAnimatorController controller)
                         {
                             foreach (var clip in controller.animationClips ?? Array.Empty<AnimationClip>())
@@ -120,9 +120,9 @@ namespace SHIKI.AvatarOptimization
                 foreach (var pair in animations.Distinct())
                 {
                     foreach (var binding in AnimationUtility.GetCurveBindings(pair.Item2))
-                        ProtectAnimatedPath(pair.Item1, binding.path, protect);
+                        ProtectAnimatedPath(pair.Item1, binding.path, protectLive);
                     foreach (var binding in AnimationUtility.GetObjectReferenceCurveBindings(pair.Item2))
-                        ProtectAnimatedPath(pair.Item1, binding.path, protect);
+                        ProtectAnimatedPath(pair.Item1, binding.path, protectLive);
                 }
             }
             catch (Exception e)
@@ -131,12 +131,18 @@ namespace SHIKI.AvatarOptimization
                     "外部参照またはAnimationClipの検査に失敗したため、骨階層は削除しません: " + e.Message);
                 return;
             }
+            var protection = PhysicsRetention.ProtectLivePhysics(avatar, keep, live, protect);
+            if (protection.Unreadable)
+            {
+                PhysicsRetention.ReportScanSkipped(report, protection.FailureReason);
+                return;
+            }
 
             int removed = 0;
             foreach (var bone in candidates.Where(t => t).OrderByDescending(Depth).ToArray())
             {
                 if (!bone || keep.Contains(bone) || bone.childCount != 0) continue;
-                if (bone.GetComponents<Component>().Any(c => !c || !(c is Transform) && !IsDiscardablePhysics(c))) continue;
+                if (bone.GetComponents<Component>().Any(c => !c || !(c is Transform) && !PhysicsRetention.IsPhysicsComponent(c))) continue;
                 string path = HierarchyId.Label(avatar.transform, bone);
                 UnityEngine.Object.DestroyImmediate(bone.gameObject);
                 removed++;
@@ -147,14 +153,6 @@ namespace SHIKI.AvatarOptimization
                 $"削除したSkinnedMesh {deletedSkins}件から骨候補 {candidates.Count}件を追跡し、未参照の骨・Armature {removed}件を除去しました。" +
                 $"保持 {candidates.Count - removed}件（残存Skin・Humanoid・アニメーション・コンポーネント参照・他の子階層）。" +
                 " アセット外からの文字列パスや実行時生成の参照は静的解析の対象外です。");
-        }
-
-        private static bool IsDiscardablePhysics(Component component)
-        {
-            string name = component.GetType().FullName ?? component.GetType().Name;
-            return component.GetType().Name == "VRCPhysBone" ||
-                   component.GetType().Name == "VRCPhysBoneCollider" ||
-                   name == CorePhysicsConstants.PortableDynamicBoneFullName;
         }
 
         private static void ProtectAnimatedPath(Transform origin, string path, Action<Transform> protect)

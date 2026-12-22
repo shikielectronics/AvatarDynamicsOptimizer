@@ -15,6 +15,12 @@ namespace SHIKI.AvatarOptimization.Pipeline
         public AvatarReferenceGraph ReferenceGraph { get; }
         public AssetCloneRegistry CloneRegistry { get; }
         public CancellationToken CancellationToken { get; }
+        internal readonly HashSet<int> ExplainedPhysBoneIds = new HashSet<int>();
+        internal readonly Dictionary<int, int> ColliderReplacements = new Dictionary<int, int>();
+        internal readonly Dictionary<int, int> PhysBoneReplacements = new Dictionary<int, int>();
+        internal readonly HashSet<int> RemovedTransformIds = new HashSet<int>();
+        internal PhysicsRetentionSnapshot PhysicsSnapshot;
+        internal bool PhysicsUnreadable;
 
         public OptimizationContext(GameObject workingRoot, OptimizationConfig config,
             OptimizationReport report, AvatarReferenceGraph referenceGraph,
@@ -60,6 +66,8 @@ namespace SHIKI.AvatarOptimization.Pipeline
         public int passMetricMeasurements;
         public double beforeAnalyzeMs;
         public double referenceGraphMs;
+        public double physicsSnapshotMs;
+        public double physicsVerifyMs;
         public double passMetricsMs;
         public double afterAnalyzeMs;
         public double totalMs;
@@ -100,6 +108,13 @@ namespace SHIKI.AvatarOptimization.Pipeline
 
             var clones = new AssetCloneRegistry();
             var context = new OptimizationContext(workingRoot, config, report, graph, clones, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            sw.Restart();
+            context.PhysicsSnapshot = PhysicsRetention.CaptureSnapshot(workingRoot, graph, config, report,
+                cancellationToken);
+            context.PhysicsUnreadable = context.PhysicsSnapshot != null && context.PhysicsSnapshot.Unreadable;
+            sw.Stop();
+            metrics.physicsSnapshotMs = sw.Elapsed.TotalMilliseconds;
 
             var current = new RenderMetricsSnapshot(report.before.triangles, report.before.bones);
             if (passes != null)
@@ -139,6 +154,12 @@ namespace SHIKI.AvatarOptimization.Pipeline
             report.after = CoreAvatarAnalyzer.Analyze(workingRoot, report);
             sw.Stop();
             metrics.afterAnalyzeMs = sw.Elapsed.TotalMilliseconds;
+            sw.Restart();
+            PhysicsRetention.VerifySnapshot(workingRoot, report, context.PhysicsSnapshot,
+                context.ExplainedPhysBoneIds, context.ColliderReplacements,
+                context.PhysBoneReplacements, context.RemovedTransformIds);
+            sw.Stop();
+            metrics.physicsVerifyMs = sw.Elapsed.TotalMilliseconds;
             metrics.fullAnalyzeCalls++;
             total.Stop();
             metrics.totalMs = total.Elapsed.TotalMilliseconds;
@@ -358,6 +379,14 @@ namespace SHIKI.AvatarOptimization.Pipeline
             cloneRegistry = new AssetCloneRegistry();
             context = new OptimizationContext(workingRoot, config, report, referenceGraph, cloneRegistry,
                 cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            stageWatch.Restart();
+            context.PhysicsSnapshot = PhysicsRetention.CaptureSnapshot(workingRoot, referenceGraph, config, report,
+                cancellationToken);
+            context.PhysicsUnreadable = context.PhysicsSnapshot != null && context.PhysicsSnapshot.Unreadable;
+            stageWatch.Stop();
+            metrics.physicsSnapshotMs = stageWatch.Elapsed.TotalMilliseconds;
+            cancellationToken.ThrowIfCancellationRequested();
             current = new RenderMetricsSnapshot(report.before.triangles, report.before.bones);
             stage = RunStage.PassBegin;
         }
@@ -441,10 +470,19 @@ namespace SHIKI.AvatarOptimization.Pipeline
             if (!finished) return;
 
             report.after = afterScan.Snapshot;
+            stageWatch.Restart();
+            PhysicsRetention.VerifySnapshot(workingRoot, report,
+                context != null ? context.PhysicsSnapshot : null,
+                context != null ? context.ExplainedPhysBoneIds : null,
+                context != null ? context.ColliderReplacements : null,
+                context != null ? context.PhysBoneReplacements : null,
+                context != null ? context.RemovedTransformIds : null);
+            stageWatch.Stop();
+            metrics.physicsVerifyMs += stageWatch.Elapsed.TotalMilliseconds;
             metrics.fullAnalyzeCalls++;
             afterScan = null;
-            metrics.totalMs = metrics.beforeAnalyzeMs + metrics.referenceGraphMs + passTotalMs +
-                              metrics.passMetricsMs + metrics.afterAnalyzeMs;
+            metrics.totalMs = metrics.beforeAnalyzeMs + metrics.referenceGraphMs + metrics.physicsSnapshotMs +
+                              passTotalMs + metrics.passMetricsMs + metrics.afterAnalyzeMs + metrics.physicsVerifyMs;
             stage = RunStage.Completed;
         }
 

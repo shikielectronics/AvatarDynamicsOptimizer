@@ -297,6 +297,54 @@ namespace SHIKI.ADO.Editor
             { "severity_warning", new[] { "警告", "Warning", "警告", "警告", "경고" } },
             { "severity_error", new[] { "エラー", "Error", "错误", "錯誤", "오류" } },
             { "report_finding_row", new[] { "[{0}] {1}: {2}", "[{0}] {1}: {2}", "[{0}] {1}: {2}", "[{0}] {1}: {2}", "[{0}] {1}: {2}" } },
+            { "finding.PHYSBONE_LOST", new[] {
+                "揺れ物のPhysBoneが失われた可能性があります",
+                "PhysBones may have been lost by optimization",
+                "PhysBone 可能在优化中丢失",
+                "PhysBone 可能在最佳化中遺失",
+                "최적화 중 PhysBone이 손실되었을 수 있습니다" } },
+            { "finding.PHYSBONE_LOST.detail", new[] {
+                "最適化前に動作していたPhysBoneが説明のないまま {0} 件減少しました（開始 {1} 件、残存 {2} 件、統合・重複除去 {3} 件、対象削除 {4} 件）。揺れ物が失われていないか最適化後のアバターを確認してください。",
+                "PhysBones that were live before optimization decreased by {0} without an explanation (started: {1}, remaining: {2}, merged/deduplicated: {3}, targets removed: {4}). Check the optimized avatar for missing swing motion.",
+                "优化前处于活动状态的 PhysBone 无故减少了 {0} 个（开始 {1} 个、剩余 {2} 个、合并/去重 {3} 个、目标删除 {4} 个）。请检查优化后的模型是否缺失摆动效果。",
+                "最佳化前處於活動狀態的 PhysBone 無故減少了 {0} 個（開始 {1} 個、剩餘 {2} 個、合併/去重 {3} 個、目標刪除 {4} 個）。請檢查最佳化後的模型是否缺失擺動效果。",
+                "최적화 전에 동작하던 PhysBone이 설명 없이 {0}개 감소했습니다(시작 {1}개, 잔존 {2}개, 병합/중복 제거 {3}개, 대상 삭제 {4}개). 최적화 후 아바타에서 흔들림이 빠지지 않았는지 확인하세요." } },
+            { "finding.PHYSBONE_EMPTY", new[] {
+                "動作可能だったPhysBoneが子なし・endpoint 0になりました",
+                "A movable PhysBone became childless with a zero endpoint",
+                "原本可动作的 PhysBone 变成了无子节点且 endpoint 为 0",
+                "原本可動作的 PhysBone 變成了無子節點且 endpoint 為 0",
+                "동작 가능했던 PhysBone이 자식 없음·endpoint 0 상태가 되었습니다" } },
+            { "finding.PHYSBONE_EMPTY.detail", new[] {
+                "最適化前に動作可能だったPhysBone {0} 件が、子なし・endpoint 0 に変化しました。対象の設定を確認してください。",
+                "PhysBones that were movable before optimization ({0}) changed to childless chains with endpoint 0. Review the affected settings.",
+                "优化前可动作的 PhysBone 中有 {0} 个变成了无子节点且 endpoint 为 0。请检查相关设置。",
+                "最佳化前可動作的 PhysBone 中有 {0} 個變成了無子節點且 endpoint 為 0。請檢查相關設定。",
+                "최적화 전 동작 가능했던 PhysBone 중 {0}개가 자식 없음·endpoint 0으로 변했습니다. 해당 설정을 확인하세요." } },
+            { "finding.PHYSBONE_COLLIDER_LOST", new[] {
+                "PhysBone が参照していたコライダーが失われました",
+                "Colliders referenced by remaining PhysBones were lost",
+                "剩余 PhysBone 引用的碰撞体已丢失",
+                "剩餘 PhysBone 參照的碰撞體已遺失",
+                "남아 있는 PhysBone이 참조하던 콜라이더가 손실되었습니다" } },
+            { "finding.PHYSBONE_COLLIDER_LOST.detail", new[] {
+                "生存しているPhysBoneが参照していたコライダー {0} 件が失われました。コライダー設定を確認してください。",
+                "Live PhysBones lost {0} referenced collider(s). Check the collider settings.",
+                "存活的 PhysBone 丢失了 {0} 个引用的碰撞体。请检查碰撞体设置。",
+                "存活的 PhysBone 遺失了 {0} 個參照的碰撞體。請檢查碰撞體設定。",
+                "살아 있는 PhysBone이 참조하던 콜라이더 {0}개가 손실되었습니다. 콜라이더 설정을 확인하세요." } },
+            { "finding.PHYSICS_RETENTION_SCAN_SKIPPED", new[] {
+                "物理設定を読み取れないため非表示オブジェクトの削除を見送りました",
+                "Hidden-object pruning was skipped because physics settings could not be read",
+                "无法读取物理设置，因此跳过了隐藏对象删除",
+                "無法讀取物理設定，因此略過了隱藏物件刪除",
+                "물리 설정을 읽을 수 없어 숨겨진 오브젝트 삭제를 건너뛰었습니다" } },
+            { "finding.PHYSICS_RETENTION_SCAN_SKIPPED.detail", new[] {
+                "物理設定のレイアウトを読み取れなかったため、このコピーでの骨と非表示オブジェクトの削除を見送りました。読み取れなかった項目: {0}",
+                "Physics settings could not be read, so bone and hidden-object deletion was skipped for this copy. Unreadable item: {0}",
+                "无法读取物理设置的布局，因此跳过了此副本的骨骼与隐藏对象删除。无法读取的项目：{0}",
+                "無法讀取物理設定的配置，因此略過了此副本的骨骼與隱藏物件刪除。無法讀取的項目：{0}",
+                "물리 설정 레이아웃을 읽을 수 없어 이 복사본의 본과 숨겨진 오브젝트 삭제를 건너뛰었습니다. 읽을 수 없는 항목: {0}" } },
 
             // Target rank (ADO-only planner).
             { "target_rank_title", new[] { "目標ランク", "Target rank", "目标等级", "目標等級", "목표 등급" } },

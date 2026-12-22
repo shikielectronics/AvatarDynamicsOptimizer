@@ -3,7 +3,7 @@
 Unity 上でアバターを非破壊に軽量化する Editor 拡張です。SHIKI™ Avatar Tools の一部として配布しています。
 A non-destructive avatar optimizer for the Unity Editor, part of SHIKI™ Avatar Tools. (English summary below.)
 
-> **β版（1.0.0-beta.2）です。** 使う前にプロジェクトをバックアップしてください。出力したアバターの揺れ物・コライダー・表情・Performance Rank は、VRChat の実機でも確認してください。現時点の検証は Unity Editor 上のものだけです。
+> **β版（1.0.0-beta.3）です。** 使う前にプロジェクトをバックアップしてください。出力したアバターの揺れ物・コライダー・表情・Performance Rank は、VRChat の実機でも確認してください。現時点の検証は Unity Editor 上のものだけです。
 
 ## 主な機能
 
@@ -61,7 +61,7 @@ VCC（VRChat Creator Companion）で、SHIKI の VPM リポジトリ `https://sh
 - texture and material optimization
 - a planner that targets a VRChat Performance Rank
 
-- **Status:** beta (1.0.0-beta.2). Back up your project, and check the output in VRChat itself. So far it has been verified only in the Unity Editor.
+- **Status:** beta (1.0.0-beta.3). Back up your project, and check the output in VRChat itself. So far it has been verified only in the Unity Editor.
 - **Requirements:**
   - Unity 2022.3
   - SHIKI Avatar Tools Framework (`com.shiki.avatar-tools-framework`)

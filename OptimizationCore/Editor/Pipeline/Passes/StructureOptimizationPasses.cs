@@ -59,7 +59,18 @@ namespace SHIKI.AvatarOptimization.Pipeline.Passes
 
         public void Execute(OptimizationContext context)
         {
-            PhysBoneOptimizer.Optimize(context.WorkingRoot, context.ReferenceGraph, context.Config, context.Report);
+            if (context.PhysicsUnreadable)
+            {
+                PhysicsRetention.ReportScanSkipped(context.Report, null);
+                return;
+            }
+            var result = PhysBoneOptimizer.OptimizeInternal(context.WorkingRoot, context.ReferenceGraph,
+                context.Config, context.Report, false);
+            context.ExplainedPhysBoneIds.UnionWith(result.RemovedPhysBoneIds);
+            foreach (var replacement in result.PhysBoneReplacements)
+                context.PhysBoneReplacements[replacement.Key] = replacement.Value;
+            foreach (var replacement in result.ColliderReplacements)
+                context.ColliderReplacements[replacement.Key] = replacement.Value;
         }
     }
 }

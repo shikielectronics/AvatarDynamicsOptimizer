@@ -2655,12 +2655,34 @@ namespace SHIKI.ADO.Editor
             findings.AddToClassList("ado-surface");
             foreach (var finding in lastReport.findings)
             {
+                string message = FormatFindingMessage(finding);
                 var row = new Label(F("report_finding_row", SeverityLabel(finding.severity),
-                    finding.code, finding.message));
+                    finding.code, message));
                 row.AddToClassList("ado-report-row");
                 findings.Body.Add(row);
             }
             content.Add(findings);
+        }
+
+        internal static string FormatFindingMessage(OptimizationFinding finding)
+        {
+            if (finding == null) return string.Empty;
+            string baseKey = "finding." + finding.code;
+            if (!AdoLocalizer.HasKey(baseKey)) return finding.message ?? string.Empty;
+            string message = AdoLocalizer.Get(baseKey);
+            string detailKey = baseKey + ".detail";
+            if (AdoLocalizer.HasKey(detailKey))
+            {
+                string detail = finding.messageArgs != null && finding.messageArgs.Length > 0
+                    ? AdoLocalizer.Format(detailKey, (object[])finding.messageArgs)
+                    : AdoLocalizer.Get(detailKey);
+                if (!string.IsNullOrEmpty(detail)) message = message + "\n" + detail;
+            }
+            else if (!string.IsNullOrEmpty(finding.message))
+            {
+                message = message + "\n" + finding.message;
+            }
+            return message;
         }
 
         private void OpenAvatarPicker()
